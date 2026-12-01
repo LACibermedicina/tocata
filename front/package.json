@@ -1,0 +1,8 @@
+{
+  "name": "tocata-front",
+  "private": true,
+  "type": "module",
+  "description": "Interface do Tocata: fontes ES modules empacotadas num único index.html (three.js, pdf.js e esbuild só em desenvolvimento)",
+  "scripts": { "build": "node build.mjs ../public/index.html" },
+  "devDependencies": { "esbuild": "0.24.2", "pdfjs-dist": "4.10.38", "three": "0.170.0" }
+}
