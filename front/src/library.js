@@ -1,0 +1,118 @@
+// Tocata — biblioteca de músicas e playlists. Dois armazenamentos com a mesma interface:
+// LocalLibrary (protótipo/sem conta: localStorage deste navegador) e ServerLibrary (tocata.m3d.pro: SQLite no servidor).
+import { parseTocata, summarize, toTocata } from './music.js';
+import { parseMusicXML } from './importers.js';
+import { DEMOS } from './demos.js';
+
+export const DEMO = 'demo:';
+const now = () => new Date().toISOString();
+
+// Música → { id, title, composer, origin, kind: 'mine'|'class'|'demo', summary, pages, importId, review, createdAt }
+export function analyse(text) {
+  if (/^\s*</.test(text)) { const sc = parseMusicXML(text); text = toTocata(sc); }
+  const { score, errors } = parseTocata(text);
+  return { text, score, errors, summary: score.parts.some(p => p.notes.length) ? summarize(score, errors) : null };
+}
+const demoSongs = (() => {
+  let cache = null;
+  return () => cache || (cache = DEMOS.map(d => {
+    const a = analyse(d.text);
+    return { id: DEMO + d.id, title: d.title, composer: d.composer, origin: '', kind: 'demo', summary: a.summary, pages: '', importId: null, review: 0, createdAt: '', text: d.text };
+  }));
+})();
+
+// ---------- local ----------
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('tocata.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return mem.has(k) ? mem.get(k) : d; } },
+  set(k, v) { try { localStorage.setItem('tocata.' + k, JSON.stringify(v)); } catch (e) { mem.set(k, v); } }
+};
+const mem = new Map();
+const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+export class LocalLibrary {
+  constructor() { this.kind = 'local'; }
+  _songs() { return LS.get('lib.songs', []); }
+  _pls() { return LS.get('lib.playlists', []); }
+  async list() {
+    const mine = this._songs().map(s => ({ ...s, kind: 'mine', text: undefined }));
+    return { songs: [...mine, ...demoSongs()], playlists: this._pls().map(p => ({ ...p, items: p.items.slice() })) };
+  }
+  async getText(id) {
+    if (id.startsWith(DEMO)) return demoSongs().find(s => s.id === id)?.text || '';
+    return this._songs().find(s => s.id === id)?.text || '';
+  }
+  async add({ title, composer, text, origin = '', pages = '', importId = null }) {
+    const a = analyse(text);
+    if (!a.summary) throw new Error('Nenhuma nota encontrada.');
+    const s = { id: uid('l'), title: title || a.score.title, composer: composer ?? a.score.composer, origin, text: a.text, summary: a.summary, pages: pages || a.score.pages || '', importId, review: a.errors.length, createdAt: now() };
+    const all = this._songs(); all.unshift(s); LS.set('lib.songs', all);
+    return { ...s, kind: 'mine' };
+  }
+  async update(id, { text, title }) {
+    const all = this._songs(), s = all.find(x => x.id === id);
+    if (!s) throw new Error('Música não encontrada.');
+    const a = analyse(text);
+    if (!a.summary) throw new Error('Nenhuma nota encontrada.');
+    Object.assign(s, { text: a.text, title: title || a.score.title || s.title, composer: a.score.composer || s.composer, summary: a.summary, review: a.errors.length, pages: a.score.pages || s.pages });
+    LS.set('lib.songs', all);
+    return { ...s, kind: 'mine' };
+  }
+  async remove(id) {
+    LS.set('lib.songs', this._songs().filter(s => s.id !== id));
+    LS.set('lib.playlists', this._pls().map(p => ({ ...p, items: p.items.filter(i => i !== id) })));
+  }
+  async createPlaylist(name, items = []) { const p = { id: uid('p'), name, items }; LS.set('lib.playlists', [...this._pls(), p]); return p; }
+  async savePlaylist(id, { name, items }) {
+    const all = this._pls(), p = all.find(x => x.id === id);
+    if (!p) throw new Error('Playlist não encontrada.');
+    if (name != null) p.name = name;
+    if (items != null) p.items = [...new Set(items)];
+    LS.set('lib.playlists', all); return p;
+  }
+  async deletePlaylist(id) { LS.set('lib.playlists', this._pls().filter(p => p.id !== id)); }
+}
+
+// ---------- servidor ----------
+const BASE = () => window.TOCATA_BASE || './';
+async function api(metodo, rota, corpo, extra = {}) {
+  const bin = corpo instanceof Blob;
+  const r = await fetch(BASE() + rota, { method: metodo, credentials: 'same-origin', headers: { 'X-Tocata': '1', ...(corpo && !bin ? { 'Content-Type': 'application/json' } : {}), ...extra }, body: corpo ? (bin ? corpo : JSON.stringify(corpo)) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erro || `Erro ${r.status}`);
+  return j;
+}
+const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '' });
+
+export class ServerLibrary {
+  constructor() { this.kind = 'server'; }
+  async list() {
+    const [ps, pls] = await Promise.all([api('GET', 'api/partituras'), api('GET', 'api/playlists')]);
+    return {
+      songs: [...ps.minhas.map(p => fromRow(p, 'mine')), ...ps.da_turma.map(p => fromRow(p, 'class')), ...demoSongs()],
+      playlists: pls.playlists.map(p => ({ id: String(p.id), name: p.nome, items: p.itens }))
+    };
+  }
+  async getText(id) {
+    if (id.startsWith(DEMO)) return demoSongs().find(s => s.id === id)?.text || '';
+    let tx = (await api('GET', `api/partituras/${id}`)).texto;
+    if (/^\s*</.test(tx)) tx = analyse(tx).text; // MusicXML vindo de um serviço OMR externo
+    return tx;
+  }
+  async add({ title, composer, text, origin = '', pages = '' }) {
+    const r = await api('POST', 'api/partituras', { titulo: title, compositor: composer, texto: text, origem: origin, paginas: pages });
+    return { id: String(r.id), title: r.titulo, composer: composer || '', origin, kind: 'mine', summary: r.resumo, pages, importId: null, review: r.revisar, createdAt: now() };
+  }
+  async update(id, { text, title }) {
+    const r = await api('PUT', `api/partituras/${id}`, { texto: text, ...(title ? { titulo: title } : {}) });
+    return { id, title: r.titulo, summary: r.resumo, review: r.revisar };
+  }
+  async remove(id) { await api('DELETE', `api/partituras/${id}`); }
+  async createPlaylist(name, items = []) { const r = await api('POST', 'api/playlists', { nome: name, itens: items }); return { id: String(r.id), name: r.nome, items: r.itens }; }
+  async savePlaylist(id, { name, items }) { const r = await api('PUT', `api/playlists/${id}`, { ...(name != null ? { nome: name } : {}), ...(items != null ? { itens: items } : {}) }); return { id: String(r.id), name: r.nome, items: r.itens }; }
+  async deletePlaylist(id) { await api('DELETE', `api/playlists/${id}`); }
+  // importações (leitura por IA no servidor, em segundo plano)
+  async startImport(file) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf') }); }
+  async importStatus(id) { return api('GET', `api/importacoes/${id}`); }
+  async pendingImports() { return (await api('GET', 'api/importacoes')).importacoes.filter(i => i.status === 'na_fila' || i.status === 'lendo'); }
+  originalUrl(importId) { return BASE() + `api/importacoes/${importId}/arquivo`; }
+}
