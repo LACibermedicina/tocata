@@ -1,19 +1,21 @@
-# Tocata — partitura em PDF vira estação de prática · v0.1.0-alpha
+# Tocata — partitura em PDF vira playlist e estação de prática · v0.2.0-alpha
 
 **PROJETO_NOME:** Tocata · **SUBDOMINIO:** tocata.m3d.pro · **Homologação:** tocata.m3d.pro/teste/ · **VPS:** 159.223.22.82 · **Repo:** LACibermedicina/tocata
 
-O aluno envia o PDF (ou foto, MusicXML, MIDI) da partitura. O Tocata lê as notas com IA, monta uma playlist de estudo e abre uma estação de prática gamificada: as notas caem, o aluno toca ou canta, o microfone confere nota, afinação e tempo, e o dedilhado 3D do instrumento mostra a posição certa antes de cada nota.
+O aluno anexa o PDF (uma música ou uma coletânea inteira), foto, MusicXML ou MIDI. O Tocata transcreve sozinho com IA, separa cada música pelo título e coloca todas numa lista no estilo de app de streaming. Dali o aluno ouve, monta playlists e abre a estação de prática gamificada: as notas caem, o aluno toca ou canta, o microfone confere nota, afinação e tempo, e o dedilhado 3D do instrumento mostra a posição certa antes de cada nota.
 
 | Módulo | O que faz |
 |---|---|
-| Importar e revisar | PDF → páginas (pdf.js) → leitura por IA (Claude) → notação Tocata editável, com a página ao lado. Também MusicXML/MXL e MIDI |
-| Playlist | Peça a 100/75/50%, melodia isolada, play-along e frases em loop; síntese Web Audio; exporta WAV |
+| Biblioteca | Anexar (vários arquivos, arrastar e soltar) → transcrição automática → uma música por título encontrado no PDF, com as páginas de origem. Lista estilo Deezer/SoundCloud (capa, forma de onda, duração), busca e playlists |
+| Player | Fixo embaixo: anterior/próxima, aleatório, repetir, barra de posição, fila; síntese Web Audio |
+| Revisar transcrição | Páginas do original ao lado do texto Tocata, erros por compasso ao vivo |
+| Faixas de estudo | Peça a 100/75/50%, melodia isolada, play-along e frases em loop; exporta WAV |
 | Estação de prática | Fall notes, pista por corda e partitura rolante; modos Tempo real e Espera; trecho A–B; 3 níveis de tolerância |
 | Análise de áudio | Microfone (MPM no próprio aparelho), Web MIDI, teclado do computador, ou gravação enviada |
 | Dedilhado 3D | Three.js procedural: piano, flauta doce, flauta transversal, saxofones alto e tenor, clarinete, violão, ukulele, violino e voz |
 | Professor virtual | Dicas na hora: nota errada (o que tocou × o que era + dedilhado), afinação em cents por família, adiantou/atrasou |
 | Progresso | Pontos, combo, estrelas, XP, nível, sequência de dias, acerto por compasso (clique para repetir em loop) |
-| Conta (servidor) | Login, LGPD, biblioteca de partituras, turmas do professor, administração de usuários, auditoria |
+| Conta (servidor) | Login, LGPD, turmas do professor (atribuir a música atual), administração de usuários, auditoria |
 
 - Mudanças: [`CHANGELOG.md`](CHANGELOG.md) · Documentação técnica: [`DOCUMENTACAO.md`](DOCUMENTACAO.md) · Política: `/privacidade`
 - 5 idiomas (PT, EN, ES, IT, FR) pelas bandeiras, inclusive antes do login.
@@ -23,7 +25,7 @@ O aluno envia o PDF (ou foto, MusicXML, MIDI) da partitura. O Tocata lê as nota
 node --version          # 22.13+
 make front              # compila a interface em public/index.html (baixa three, pdf.js e esbuild só para o build)
 make run                # http://127.0.0.1:3000  (root / dev-root-123456)
-make test               # 12 testes de música + 28 de API
+make test               # 14 testes de música + 33 de API (IA simulada)
 ```
 O servidor não usa dependências npm (Node puro + `node:sqlite`). A pasta `front/` tem as fontes da interface; o Docker compila tudo sozinho.
 

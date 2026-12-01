@@ -17,7 +17,7 @@ const COOKIE = env('COOKIE_NAME') || 'tocata_sid';
 const COOKIE_SECURE = env('COOKIE_SECURE') !== 'false';
 const TRUST_PROXY = env('TRUST_PROXY') === 'true';
 const AI_PER_HOUR = +(env('AI_PER_HOUR') || 30);
-const CONSENT_VERSION = '2026-11-30';
+const CONSENT_VERSION = '2026-12-01';
 const PUBLIC = path.join(__dirname, 'public');
 const SESSION_DAYS = 30;
 
@@ -37,7 +37,28 @@ CREATE TABLE IF NOT EXISTS turma_alunos(turma_id INTEGER NOT NULL REFERENCES tur
 CREATE TABLE IF NOT EXISTS turma_partituras(turma_id INTEGER NOT NULL REFERENCES turmas(id) ON DELETE CASCADE, partitura_id INTEGER NOT NULL REFERENCES partituras(id) ON DELETE CASCADE, PRIMARY KEY(turma_id, partitura_id));
 CREATE TABLE IF NOT EXISTS auditoria(id INTEGER PRIMARY KEY, quando TEXT NOT NULL, usuario_id INTEGER, acao TEXT NOT NULL, detalhe TEXT, ip TEXT);
 CREATE INDEX IF NOT EXISTS ix_praticas_u ON praticas(usuario_id, criado_em);
-CREATE INDEX IF NOT EXISTS ix_part_dono ON partituras(dono_id);`);
+CREATE INDEX IF NOT EXISTS ix_part_dono ON partituras(dono_id);
+CREATE TABLE IF NOT EXISTS importacoes(id INTEGER PRIMARY KEY, dono_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, arquivo TEXT NOT NULL, tipo TEXT NOT NULL, tamanho INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('na_fila','lendo','concluida','erro')), erro TEXT, aviso TEXT, musicas INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, concluido_em TEXT);
+CREATE INDEX IF NOT EXISTS ix_imp_dono ON importacoes(dono_id, id);
+CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, dono_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, nome TEXT NOT NULL, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, item TEXT NOT NULL, posicao INTEGER NOT NULL, PRIMARY KEY(playlist_id, item));`);
+// migração v0.2: cada música guarda de qual importação veio, as páginas do PDF, o resumo (duração, contorno) e se precisa de revisão
+{
+  const cols = new Set(db.prepare('PRAGMA table_info(partituras)').all().map(c => c.name));
+  for (const [c, def] of [['importacao_id', 'INTEGER'], ['paginas', 'TEXT'], ['resumo', 'TEXT'], ['revisar', 'INTEGER NOT NULL DEFAULT 0']]) if (!cols.has(c)) db.exec(`ALTER TABLE partituras ADD COLUMN ${c} ${def}`);
+}
+// núcleo musical compartilhado com o navegador (ES module)
+const musica = import('./lib/music.mjs');
+let M = null;
+musica.then(m => { M = m; });
+function analisar(texto) {
+  if (!M || /^\s*</.test(texto)) return { resumo: null, revisar: 0, titulo: '', compositor: '', paginas: null, temNotas: true };
+  const { score, errors } = M.parseTocata(texto);
+  const temNotas = score.parts.some(p => p.notes.length);
+  return { resumo: temNotas ? M.summarize(score, errors) : null, revisar: errors.length, titulo: score.title === 'Sem título' ? '' : score.title, compositor: score.composer, paginas: score.pages || null, temNotas };
+}
+const comResumo = r => r && ({ ...r, resumo: r.resumo ? JSON.parse(r.resumo) : null });
 
 const agora = () => new Date().toISOString();
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -132,8 +153,10 @@ function dadosDoUsuario(uid) {
   const u = db.prepare('SELECT id,usuario,email,nome,papel,ativo,consentimento_em,consentimento_versao,criado_em FROM usuarios WHERE id=?').get(uid);
   return {
     gerado_em: agora(), usuario: u,
-    partituras: db.prepare('SELECT id,titulo,compositor,texto,origem,criado_em,atualizado_em FROM partituras WHERE dono_id=?').all(uid),
+    partituras: db.prepare('SELECT id,titulo,compositor,texto,origem,importacao_id,paginas,criado_em,atualizado_em FROM partituras WHERE dono_id=?').all(uid),
     praticas: db.prepare('SELECT id,partitura_id,titulo,instrumento,compassos,andamento,precisao,estrelas,pontos,xp,detalhes,criado_em FROM praticas WHERE usuario_id=?').all(uid),
+    playlists: db.prepare('SELECT id,nome,criado_em,atualizado_em FROM playlists WHERE dono_id=?').all(uid).map(pl => ({ ...pl, itens: itensDe(pl.id) })),
+    importacoes: db.prepare('SELECT id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em FROM importacoes WHERE dono_id=?').all(uid),
     turmas_como_professor: db.prepare('SELECT id,nome,criado_em FROM turmas WHERE professor_id=?').all(uid),
     turmas_como_aluno: db.prepare('SELECT t.id,t.nome FROM turma_alunos ta JOIN turmas t ON t.id=ta.turma_id WHERE ta.aluno_id=?').all(uid),
     registros_de_acesso: db.prepare('SELECT quando,acao FROM auditoria WHERE usuario_id=? ORDER BY id DESC LIMIT 200').all(uid)
@@ -222,47 +245,222 @@ rota('POST', '/api/omr', async (req, res, { u, ip }) => {
   try {
     const r = await lerPartitura(dados, tipo);
     auditar(u.id, 'omr', `${tipo} ${dados.length}B ${r.motor}`, ip);
-    json(res, 200, { texto: r.texto, formato: r.formato, motor: r.motor, arquivo: nome });
+    await musica;
+    const pecas = r.formato === 'musicxml' ? [] : M.splitPieces(r.texto, { fallbackTitle: nome.replace(/\.[a-z0-9]+$/i, '') });
+    json(res, 200, { texto: r.texto, formato: r.formato, motor: r.motor, arquivo: nome, pecas, truncado: !!r.truncado });
   } catch (e) { console.error('[omr]', e.message); erro(res, 502, 'A leitura falhou: ' + e.message); }
 });
 
 // partituras
 rota('GET', '/api/partituras', (req, res, { u }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
-  const minhas = db.prepare('SELECT id,titulo,compositor,origem,atualizado_em FROM partituras WHERE dono_id=? ORDER BY atualizado_em DESC').all(u.id);
-  const daTurma = db.prepare('SELECT DISTINCT p.id,p.titulo,p.compositor,p.origem,p.atualizado_em,t.nome AS turma FROM turma_partituras tp JOIN turma_alunos ta ON ta.turma_id=tp.turma_id JOIN partituras p ON p.id=tp.partitura_id JOIN turmas t ON t.id=tp.turma_id WHERE ta.aluno_id=?').all(u.id);
+  const CAMPOS = 'p.id,p.titulo,p.compositor,p.origem,p.importacao_id,p.paginas,p.resumo,p.revisar,p.criado_em,p.atualizado_em';
+  const minhas = db.prepare(`SELECT ${CAMPOS} FROM partituras p WHERE p.dono_id=? ORDER BY p.id DESC`).all(u.id).map(comResumo);
+  const daTurma = db.prepare(`SELECT ${CAMPOS}, MIN(t.nome) AS turma FROM turma_partituras tp JOIN turma_alunos ta ON ta.turma_id=tp.turma_id JOIN partituras p ON p.id=tp.partitura_id JOIN turmas t ON t.id=tp.turma_id WHERE ta.aluno_id=? AND p.dono_id<>? GROUP BY p.id ORDER BY p.id DESC`).all(u.id, u.id).map(comResumo);
   json(res, 200, { minhas, da_turma: daTurma });
 });
 rota('POST', '/api/partituras', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const b = await lerJSON(req, 600e3);
-  const titulo = limpa(b.titulo, 160) || 'Sem título', texto = String(b.texto || '');
-  if (!texto.includes('@part') && !/[A-G][#b]?\d/.test(texto)) return erro(res, 400, 'Texto de partitura vazio.');
-  if (db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(u.id).n >= 500) return erro(res, 400, 'Limite de 500 partituras.');
-  const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em) VALUES(?,?,?,?,?,?,?)').run(u.id, titulo, limpa(b.compositor, 160), texto.slice(0, 500e3), limpa(b.origem, 40), agora(), agora());
+  await musica;
+  const texto = String(b.texto || '').slice(0, 500e3);
+  const a = analisar(texto);
+  if (!a.temNotas || (!texto.includes('@part') && !/[A-G][#b]?\d/.test(texto))) return erro(res, 400, 'Texto de partitura vazio.');
+  if (db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(u.id).n >= 500) return erro(res, 400, 'Limite de 500 músicas.');
+  const titulo = limpa(b.titulo, 160) || limpa(a.titulo, 160) || 'Sem título';
+  const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,paginas,resumo,revisar) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run(u.id, titulo, limpa(b.compositor ?? a.compositor, 160), texto, limpa(b.origem, 120), agora(), agora(), limpa(b.paginas ?? a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar);
   auditar(u.id, 'partitura_criada', String(r.lastInsertRowid), ip);
-  json(res, 201, { id: Number(r.lastInsertRowid) });
+  json(res, 201, { id: Number(r.lastInsertRowid), titulo, resumo: a.resumo, revisar: a.revisar });
 });
 rota('GET', '/api/partituras/:id', (req, res, { u, p }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const pt = db.prepare('SELECT * FROM partituras WHERE id=?').get(+p.id);
   if (!podeVerPartitura(u, pt)) return erro(res, 404, 'Partitura não encontrada.');
-  json(res, 200, pt);
+  json(res, 200, comResumo(pt));
 });
 rota('PUT', '/api/partituras/:id', async (req, res, { u, p }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const pt = db.prepare('SELECT * FROM partituras WHERE id=?').get(+p.id);
   if (!pt || (pt.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Partitura não encontrada.');
   const b = await lerJSON(req, 600e3);
-  db.prepare('UPDATE partituras SET titulo=?, compositor=?, texto=?, atualizado_em=? WHERE id=?').run(limpa(b.titulo ?? pt.titulo, 160), limpa(b.compositor ?? pt.compositor, 160), String(b.texto ?? pt.texto).slice(0, 500e3), agora(), pt.id);
-  json(res, 200, { ok: true });
+  await musica;
+  const texto = String(b.texto ?? pt.texto).slice(0, 500e3);
+  const a = b.texto != null ? analisar(texto) : { resumo: pt.resumo ? JSON.parse(pt.resumo) : null, revisar: pt.revisar, paginas: pt.paginas, temNotas: true };
+  if (!a.temNotas) return erro(res, 400, 'Texto de partitura vazio.');
+  const titulo = limpa(b.titulo, 160) || (b.texto != null ? limpa(a.titulo, 160) : '') || pt.titulo;
+  db.prepare('UPDATE partituras SET titulo=?, compositor=?, texto=?, paginas=?, resumo=?, revisar=?, atualizado_em=? WHERE id=?')
+    .run(titulo, limpa(b.compositor ?? (b.texto != null ? a.compositor : pt.compositor), 160), texto, limpa(a.paginas ?? pt.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, agora(), pt.id);
+  json(res, 200, { ok: true, titulo, resumo: a.resumo, revisar: a.revisar });
 });
 rota('DELETE', '/api/partituras/:id', (req, res, { u, p, ip }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const pt = db.prepare('SELECT * FROM partituras WHERE id=?').get(+p.id);
   if (!pt || (pt.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Partitura não encontrada.');
   db.prepare('DELETE FROM partituras WHERE id=?').run(pt.id);
+  db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
   auditar(u.id, 'partitura_excluida', String(pt.id), ip);
+  json(res, 200, { ok: true });
+});
+
+// importações: o arquivo é guardado e transcrito em segundo plano; cada música encontrada vira um item da biblioteca
+const EXT = { 'application/pdf': '.pdf', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
+const arquivoDe = imp => path.join(DATA_DIR, 'uploads', `imp-${imp.id}${EXT[imp.tipo] || ''}`);
+const fila = [];
+let ativos = 0;
+const CONCORRENCIA = Math.max(1, +(env('OMR_CONCORRENCIA') || 2));
+function enfileirar(id) { if (!fila.includes(id)) fila.push(id); proximo(); }
+function proximo() {
+  while (ativos < CONCORRENCIA && fila.length) {
+    const id = fila.shift();
+    ativos++;
+    processar(id).catch(e => console.error('[importacao]', id, e)).finally(() => { ativos--; proximo(); });
+  }
+}
+async function processar(id) {
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(id);
+  if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
+  db.prepare("UPDATE importacoes SET status='lendo' WHERE id=?").run(id);
+  try {
+    const buf = fs.readFileSync(arquivoDe(imp));
+    const r = await lerPartitura(buf, imp.tipo);
+    await musica;
+    if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
+    const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
+    const pecas = r.formato === 'musicxml' ? [{ title: base, text: r.texto, pages: '' }] : M.splitPieces(r.texto, { fallbackTitle: base });
+    if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
+    const cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
+    const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+    let n = 0;
+    db.exec('BEGIN');
+    try {
+      pecas.slice(0, cabe).forEach((pc, i) => {
+        const a = analisar(pc.text);
+        if (!a.temNotas) return;
+        const revisar = a.revisar + (r.truncado && i === pecas.length - 1 ? 1 : 0);
+        ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.arquivo, 120), agora(), agora(), id, limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
+        n++;
+      });
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    if (!n) throw new Error('nenhuma nota encontrada no arquivo');
+    const aviso = [r.truncado ? 'A leitura foi cortada por tamanho: confira a última música.' : '', pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : ''].filter(Boolean).join(' ') || null;
+    db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=? WHERE id=?").run(n, aviso, agora(), id);
+    auditar(imp.dono_id, 'importacao_concluida', `${id}: ${n} música(s), ${r.motor}`, null);
+  } catch (e) {
+    console.error('[importacao]', id, e.message);
+    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=? WHERE id=?").run(limpa(e.message, 300), agora(), id);
+  }
+}
+const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em';
+rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
+  if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
+  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (ANTHROPIC_API_KEY).');
+  const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
+  if (!EXT[tipo]) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
+  if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
+  if (db.prepare("SELECT COUNT(*) n FROM importacoes WHERE dono_id=? AND status IN ('na_fila','lendo')").get(u.id).n >= 5) return erro(res, 429, 'Espere terminar as leituras em andamento.');
+  const dados = await lerCorpo(req, 20 * 1024 * 1024);
+  if (!dados.length) return erro(res, 400, 'Arquivo vazio.');
+  if (tipo === 'application/pdf' && dados.subarray(0, 5).toString() !== '%PDF-') return erro(res, 400, 'O arquivo não parece um PDF.');
+  const nome = limpa(decodeURIComponent(String(req.headers['x-arquivo'] || 'partitura')), 120) || 'partitura';
+  const r = db.prepare("INSERT INTO importacoes(dono_id,arquivo,tipo,tamanho,status,criado_em) VALUES(?,?,?,?,'na_fila',?)").run(u.id, nome, tipo, dados.length, agora());
+  const id = Number(r.lastInsertRowid);
+  fs.writeFileSync(arquivoDe({ id, tipo }), dados, { mode: 0o600 });
+  auditar(u.id, 'importacao', `${id}: ${tipo} ${dados.length}B`, ip);
+  enfileirar(id);
+  json(res, 202, { id, status: 'na_fila', arquivo: nome });
+});
+rota('GET', '/api/importacoes', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  json(res, 200, { importacoes: db.prepare(`SELECT ${IMP_CAMPOS} FROM importacoes WHERE dono_id=? ORDER BY id DESC LIMIT 30`).all(u.id) });
+});
+function importacaoVisivel(u, id) {
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+id);
+  if (!imp) return null;
+  if (imp.dono_id === u.id || exige(u, 'admin')) return imp;
+  const pt = db.prepare('SELECT * FROM partituras WHERE importacao_id=? LIMIT 1').get(imp.id);
+  return pt && podeVerPartitura(u, pt) ? imp : null;
+}
+rota('GET', '/api/importacoes/:id', (req, res, { u, p }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = importacaoVisivel(u, p.id);
+  if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
+  const musicas = db.prepare('SELECT id,titulo,paginas,revisar FROM partituras WHERE importacao_id=? ORDER BY id').all(imp.id);
+  const out = {}; for (const k of IMP_CAMPOS.split(',')) out[k] = imp[k];
+  json(res, 200, { ...out, posicao_na_fila: imp.status === 'na_fila' ? fila.indexOf(imp.id) + 1 : 0, partituras: musicas });
+});
+rota('GET', '/api/importacoes/:id/arquivo', (req, res, { u, p }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = importacaoVisivel(u, p.id);
+  if (!imp || !fs.existsSync(arquivoDe(imp))) return erro(res, 404, 'Arquivo original não encontrado.');
+  enviar(res, 200, fs.readFileSync(arquivoDe(imp)), imp.tipo, { 'Cache-Control': 'private, max-age=3600', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(imp.arquivo)}` });
+});
+rota('DELETE', '/api/importacoes/:id', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+p.id);
+  if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
+  if (imp.status === 'lendo') return erro(res, 409, 'A leitura ainda está em andamento.');
+  const i = fila.indexOf(imp.id); if (i >= 0) fila.splice(i, 1);
+  fs.rmSync(arquivoDe(imp), { force: true });
+  db.prepare('UPDATE partituras SET importacao_id=NULL WHERE importacao_id=?').run(imp.id);
+  db.prepare('DELETE FROM importacoes WHERE id=?').run(imp.id);
+  auditar(u.id, 'importacao_excluida', String(imp.id), ip);
+  json(res, 200, { ok: true });
+});
+
+// playlists: itens são ids de músicas da biblioteca (ou "demo:<id>" para os exemplos), em ordem
+function validarItens(u, itens) {
+  if (!Array.isArray(itens)) return [];
+  const vistos = new Set(), out = [];
+  for (const raw of itens.slice(0, 1000)) {
+    const it = String(raw);
+    if (vistos.has(it)) continue;
+    if (/^demo:[a-z0-9-]{1,40}$/.test(it) || (/^\d{1,12}$/.test(it) && podeVerPartitura(u, db.prepare('SELECT * FROM partituras WHERE id=?').get(+it)))) { vistos.add(it); out.push(it); }
+  }
+  return out;
+}
+function gravarItens(pid, itens) {
+  db.prepare('DELETE FROM playlist_itens WHERE playlist_id=?').run(pid);
+  const ins = db.prepare('INSERT INTO playlist_itens(playlist_id,item,posicao) VALUES(?,?,?)');
+  itens.forEach((it, i) => ins.run(pid, it, i));
+}
+const itensDe = pid => db.prepare('SELECT item FROM playlist_itens WHERE playlist_id=? ORDER BY posicao').all(pid).map(r => r.item);
+rota('GET', '/api/playlists', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const pls = db.prepare('SELECT id,nome,criado_em,atualizado_em FROM playlists WHERE dono_id=? ORDER BY id').all(u.id);
+  json(res, 200, { playlists: pls.map(pl => ({ ...pl, itens: itensDe(pl.id) })) });
+});
+rota('POST', '/api/playlists', async (req, res, { u, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const b = await lerJSON(req, 100e3);
+  const nome = limpa(b.nome, 80);
+  if (!nome) return erro(res, 400, 'Dê um nome à playlist.');
+  if (db.prepare('SELECT COUNT(*) n FROM playlists WHERE dono_id=?').get(u.id).n >= 100) return erro(res, 400, 'Limite de 100 playlists.');
+  const r = db.prepare('INSERT INTO playlists(dono_id,nome,criado_em,atualizado_em) VALUES(?,?,?,?)').run(u.id, nome, agora(), agora());
+  const pid = Number(r.lastInsertRowid);
+  const itens = validarItens(u, b.itens);
+  gravarItens(pid, itens);
+  auditar(u.id, 'playlist_criada', String(pid), ip);
+  json(res, 201, { id: pid, nome, itens });
+});
+rota('PUT', '/api/playlists/:id', async (req, res, { u, p }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const pl = db.prepare('SELECT * FROM playlists WHERE id=?').get(+p.id);
+  if (!pl || pl.dono_id !== u.id) return erro(res, 404, 'Playlist não encontrada.');
+  const b = await lerJSON(req, 100e3);
+  const nome = b.nome != null ? limpa(b.nome, 80) : pl.nome;
+  if (!nome) return erro(res, 400, 'Dê um nome à playlist.');
+  db.prepare('UPDATE playlists SET nome=?, atualizado_em=? WHERE id=?').run(nome, agora(), pl.id);
+  let itens = itensDe(pl.id);
+  if (b.itens != null) { itens = validarItens(u, b.itens); gravarItens(pl.id, itens); }
+  json(res, 200, { id: pl.id, nome, itens });
+});
+rota('DELETE', '/api/playlists/:id', (req, res, { u, p }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const pl = db.prepare('SELECT * FROM playlists WHERE id=?').get(+p.id);
+  if (!pl || pl.dono_id !== u.id) return erro(res, 404, 'Playlist não encontrada.');
+  db.prepare('DELETE FROM playlists WHERE id=?').run(pl.id);
   json(res, 200, { ok: true });
 });
 
@@ -375,7 +573,10 @@ rota('POST', '/api/eu/excluir', async (req, res, { u, ip }) => {
   if (u.papel === 'root') return erro(res, 400, 'A conta root não pode ser excluída.');
   const b = await lerJSON(req);
   if (!conferirSenha(String(b.senha || ''), u.senha)) return erro(res, 400, 'Senha incorreta.');
-  db.prepare('DELETE FROM usuarios WHERE id=?').run(u.id); // cascata: sessões, partituras, práticas, turmas, vínculos
+  for (const imp of db.prepare('SELECT id,tipo FROM importacoes WHERE dono_id=?').all(u.id)) { const i = fila.indexOf(imp.id); if (i >= 0) fila.splice(i, 1); fs.rmSync(arquivoDe(imp), { force: true }); }
+  const meus = db.prepare('SELECT id FROM partituras WHERE dono_id=?').all(u.id);
+  for (const pt of meus) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
+  db.prepare('DELETE FROM usuarios WHERE id=?').run(u.id); // cascata: sessões, partituras, práticas, playlists, importações, turmas, vínculos
   db.prepare('UPDATE auditoria SET ip=NULL WHERE usuario_id=?').run(u.id);
   auditar(null, 'conta_excluida', `id ${u.id}`, null);
   json(res, 200, { ok: true }, { 'Set-Cookie': cookieSessao('', 0) });
@@ -403,5 +604,7 @@ const server = http.createServer(async (req, res) => {
   if (metodo !== 'GET' && metodo !== 'HEAD') return erro(res, 405, 'Método não permitido.');
   estatico(req, res, p);
 });
+// retoma leituras interrompidas por reinício (o arquivo original fica guardado)
+musica.then(() => { for (const r of db.prepare("SELECT id FROM importacoes WHERE status IN ('na_fila','lendo') ORDER BY id").all()) { db.prepare("UPDATE importacoes SET status='na_fila' WHERE id=?").run(r.id); enfileirar(r.id); } });
 server.listen(PORT, HOST, () => console.log(`[tocata] v${PKG.version} em http://${HOST}:${PORT}${BASE || ''}/ (${env('AMBIENTE') || 'local'})`));
 process.on('SIGTERM', () => server.close(() => process.exit(0)));
