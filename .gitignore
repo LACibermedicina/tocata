@@ -1,0 +1,9 @@
+node_modules/
+data/
+.env
+.env.gerado
+.env.segredos
+public/index.html
+*.log
+.DS_Store
+front/package-lock.json
