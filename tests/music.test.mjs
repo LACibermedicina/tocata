@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -97,5 +97,30 @@ ok('aluno simulado fica entre 60% e 95%', () => {
   for (let b = 0; b <= score.length + 1; b += 0.05) { while (k < evs.length && evs[k].beat <= b) j.onset(evs[k++]); j.update(b); }
   const acc = j.stats().accuracy;
   assert.ok(acc > 0.6 && acc < 0.95, String(acc));
+});
+ok('PDF com várias músicas: separa por título e junta continuação', () => {
+  const t = '@title Valsa\n@pages 1\n@time 3/4\n@part M\nC4 D4 E4 | F4:h.\n@title Marcha\n@time 2/4\n@part M\nC5 C5 | G4:h';
+  const ps = splitPieces(t);
+  assert.deepEqual(ps.map(p => p.title), ['Valsa', 'Marcha']);
+  assert.equal(parseTocata(ps[1].text).score.timeSig.join('/'), '2/4');
+  // página 2 continua a Valsa (sem título, mesmas partes) e começa a Marcha; página 3 repete o título da Marcha
+  const pg = mergePageChunks(['@title Valsa\n@time 3/4\n@part MD\nC4 D4 E4\n@part ME\nC3:h.', '@part MD\nF4:h.\n@part ME\nF3:h.\n@title Marcha\n@time 2/4\n@part M\nC5 C5', '@title Marcha\n@part M\nG4:h']);
+  assert.equal(pg.length, 2);
+  assert.equal(pg[0].pages, '1-2'); assert.equal(pg[1].pages, '2-3');
+  const v = parseTocata(pg[0].text).score;
+  assert.deepEqual(v.parts.map(p => p.notes.length), [4, 2]); assert.equal(v.measures, 2); assert.equal(v.pages, '1-2');
+  assert.equal(parseTocata(pg[1].text).score.measures, 2);
+  assert.equal(pageRanges([5, 1, 2, 3, 7]), '1-3, 5, 7');
+  // sem título: usa o nome do arquivo; texto sem notas é descartado
+  assert.deepEqual(splitPieces('@part M\nC4 D4 E4 F4\n@title Capa', { fallbackTitle: 'apostila' }).map(p => p.title), ['apostila']);
+  assert.deepEqual(splitPieces('@title Só capa\n@composer X'), []);
+});
+ok('resumo da música: duração, contorno e cores', () => {
+  const { score, errors } = parseTocata(DEMOS.find(d => d.id === 'ode').text);
+  const r = summarize(score, errors);
+  assert.equal(r.measures, score.measures); assert.equal(r.contour.length, 48);
+  assert.ok(r.secs > 10 && r.secs < 120); assert.ok(r.contour.every(v => v >= 0 && v <= 1));
+  assert.ok(r.pcs.length >= 1 && r.pcs.length <= 3); assert.equal(r.errors, 0);
+  assert.match(toTocata({ ...score, pages: '2-3' }), /@pages 2-3/);
 });
 console.log(`\n${n} testes de música ok`);

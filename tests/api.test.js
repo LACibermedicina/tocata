@@ -15,7 +15,30 @@ async function req(j, metodo, rota, corpo, extra = {}) {
   return { s: r.status, b: body, h: r.headers };
 }
 const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
+// IA simulada (o servidor de teste roda com ANTHROPIC_BASE_URL=http://127.0.0.1:3998): PDF com duas músicas;
+// "LONGO" no arquivo simula uma resposta cortada por tamanho, que o servidor deve pedir para continuar.
+const mock = { chamadas: [] };
+const COLETANEA = '@title Valsa da Lua\n@composer Anônimo\n@pages 1\n@tempo 90\n@time 3/4\n@key 0\n@part Melodia\nE4 F4 G4 | C5:h. | B4 A4 G4 | C5:h.\n@title Marcha Soldado\n@pages 2\n@tempo 110\n@time 2/4\n@key 0\n@part Melodia\nC5 C5 | G4:h | E5 E5 | C5:h';
+const http = require('node:http');
+const mockSrv = http.createServer((rq, rs) => {
+  let b = ''; rq.on('data', c => { b += c; }); rq.on('end', () => {
+    const j = JSON.parse(b); mock.chamadas.push(j);
+    const doc = Buffer.from(j.messages[0].content[0].source.data, 'base64').toString();
+    let text = COLETANEA, stop = 'end_turn';
+    if (doc.includes('LONGO')) {
+      if (j.messages.length === 1) { text = '@title Peça A\n@pages 1\n@part M\nC4 D4 E4 F4 | G4:w\n@title Peça B\n@pages 2\n@part M\nC5 D5 E5 F5 | G5:w\nC5 D5'; stop = 'max_tokens'; }
+      else text = 'C5 D5 E5 F5 | C5:w';
+    }
+    rs.writeHead(200, { 'content-type': 'application/json' });
+    rs.end(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: stop }));
+  });
+});
+async function esperarImportacao(j, id) {
+  for (let i = 0; i < 60; i++) { const r = await req(j, 'GET', `/api/importacoes/${id}`); if (['concluida', 'erro'].includes(r.b.status)) return r.b; await new Promise(ok => setTimeout(ok, 200)); }
+  throw new Error('importação não terminou');
+}
 (async () => {
+  await new Promise(ok => mockSrv.listen(+(process.env.MOCK_PORT || 3998), '127.0.0.1', ok));
   const root = jar(), ana = jar(), beto = jar(), prof = jar(), anon = jar();
   const sufixo = Date.now().toString(36);
   await t('healthz e versão', async () => {
@@ -112,14 +135,80 @@ const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
     assert.equal((await req(beto, 'POST', `/api/turmas/${turma}/alunos`, { email: `ana-${sufixo}@ex.com` })).s, 404);
     await req(root, 'PATCH', `/api/admin/usuarios/${betoId}`, { papel: 'aluno' });
   });
+  let comIA = false;
   await t('OMR: status e recusa sem chave / sem login / tipo errado', async () => {
     const s = await req(ana, 'GET', '/api/omr/status');
     assert.equal(s.s, 200);
-    if (!process.env.ANTHROPIC_API_KEY) {
+    comIA = s.b.engines.includes('claude');
+    if (!comIA) {
       assert.equal(s.b.ok, false);
       assert.equal((await req(ana, 'POST', '/api/omr', Buffer.from('%PDF-1.4 x'), { 'content-type': 'application/pdf' })).s, 503);
+      assert.equal((await req(ana, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 x'), { 'content-type': 'application/pdf' })).s, 503);
     }
     assert.equal((await req(anon, 'POST', '/api/omr', Buffer.from('%PDF-1.4'), { 'content-type': 'application/pdf' })).s, 401);
+    assert.equal((await req(anon, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4'), { 'content-type': 'application/pdf' })).s, 401);
+    if (comIA) {
+      assert.equal((await req(prof, 'POST', '/api/importacoes', Buffer.from('nada'), { 'content-type': 'text/plain' })).s, 415);
+      assert.equal((await req(prof, 'POST', '/api/importacoes', Buffer.from('não é pdf'), { 'content-type': 'application/pdf' })).s, 400);
+    }
+  });
+  let imp1, musicas = [];
+  await t('importação: PDF com duas músicas vira dois itens na biblioteca', async () => {
+    if (!comIA) return console.log('  (sem IA no servidor de teste: pulado)');
+    const r = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 coletanea'), { 'content-type': 'application/pdf', 'x-arquivo': encodeURIComponent('Coletânea infantil.pdf') });
+    assert.equal(r.s, 202); imp1 = r.b.id;
+    const fim = await esperarImportacao(prof, imp1);
+    assert.equal(fim.status, 'concluida', fim.erro); assert.equal(fim.musicas, 2);
+    assert.deepEqual(fim.partituras.map(p => p.titulo), ['Valsa da Lua', 'Marcha Soldado']);
+    const lista = (await req(prof, 'GET', '/api/partituras')).b.minhas;
+    const valsa = lista.find(p => p.titulo === 'Valsa da Lua');
+    assert.equal(valsa.origem, 'Coletânea infantil.pdf'); assert.equal(valsa.paginas, '1'); assert.equal(valsa.importacao_id, imp1);
+    assert.equal(valsa.resumo.measures, 4); assert.equal(valsa.resumo.time, '3/4'); assert.ok(valsa.resumo.secs > 0); assert.equal(valsa.resumo.contour.length, 48);
+    assert.equal(valsa.revisar, 0);
+    musicas = fim.partituras.map(p => p.id);
+    const txt = (await req(prof, 'GET', `/api/partituras/${musicas[1]}`)).b.texto;
+    assert.match(txt, /^@title Marcha Soldado/); assert.doesNotMatch(txt, /Valsa/);
+  });
+  await t('importação: resposta cortada por tamanho é continuada', async () => {
+    if (!comIA) return;
+    const antes = mock.chamadas.length;
+    const r = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 LONGO'), { 'content-type': 'application/pdf', 'x-arquivo': 'longo.pdf' });
+    const fim = await esperarImportacao(prof, r.b.id);
+    assert.equal(fim.status, 'concluida', fim.erro); assert.equal(fim.musicas, 2);
+    assert.equal(mock.chamadas.length - antes, 2); assert.equal(mock.chamadas.at(-1).messages.length, 3);
+    const b = (await req(prof, 'GET', `/api/partituras/${fim.partituras[1].id}`)).b;
+    assert.equal(b.resumo.measures, 4); assert.doesNotMatch(b.texto, /\| C5 D5\n/);
+  });
+  await t('importação: arquivo original só para quem pode ver', async () => {
+    if (!comIA) return;
+    const r = await fetch(URL0 + `/api/importacoes/${imp1}/arquivo`, { headers: { cookie: prof.c } });
+    assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'application/pdf');
+    assert.equal((await req(ana, 'GET', `/api/importacoes/${imp1}/arquivo`)).s, 404);
+    assert.equal((await req(ana, 'GET', `/api/importacoes/${imp1}`)).s, 404);
+    assert.ok((await req(prof, 'GET', '/api/importacoes')).b.importacoes.some(i => i.id === imp1));
+  });
+  let plId;
+  await t('playlists: criar, validar itens, reordenar e proteger', async () => {
+    const itens = [...musicas.map(String).reverse(), 'demo:ode', '99999999', String(pid), String(ppid), 'demo:ode'];
+    const r = await req(prof, 'POST', '/api/playlists', { nome: 'Recital de dezembro', itens });
+    assert.equal(r.s, 201); plId = r.b.id;
+    assert.deepEqual(r.b.itens, [...musicas.map(String).reverse(), 'demo:ode', String(ppid)]); // sem duplicata, sem id inexistente, sem música de outra pessoa
+    const u = await req(prof, 'PUT', `/api/playlists/${plId}`, { itens: ['demo:ode', String(ppid), ...musicas.map(String)] });
+    assert.deepEqual(u.b.itens, ['demo:ode', String(ppid), ...musicas.map(String)]);
+    assert.equal((await req(prof, 'PUT', `/api/playlists/${plId}`, { nome: '' })).s, 400);
+    assert.equal((await req(prof, 'PUT', `/api/playlists/${plId}`, { nome: 'Recital' })).b.nome, 'Recital');
+    assert.equal((await req(ana, 'PUT', `/api/playlists/${plId}`, { nome: 'x' })).s, 404);
+    assert.equal((await req(ana, 'DELETE', `/api/playlists/${plId}`)).s, 404);
+    const l = (await req(prof, 'GET', '/api/playlists')).b.playlists;
+    assert.equal(l.length, 1); assert.equal(l[0].itens[0], 'demo:ode');
+  });
+  await t('playlists: excluir música tira da playlist', async () => {
+    if (!comIA) return;
+    assert.equal((await req(prof, 'DELETE', `/api/partituras/${musicas[0]}`)).s, 200);
+    const l = (await req(prof, 'GET', '/api/playlists')).b.playlists;
+    assert.ok(!l[0].itens.includes(String(musicas[0])));
+    const e = (await req(prof, 'GET', '/api/eu/exportar')).b;
+    assert.equal(e.playlists.length, 1); assert.ok(e.importacoes.length >= 2);
   });
   await t('LGPD: exportar dados', async () => {
     const r = await req(ana, 'GET', '/api/eu/exportar');
@@ -166,4 +255,5 @@ const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
     assert.equal(ultimo.s, 429);
   });
   console.log(`\n${n} testes de API ok`);
+  mockSrv.close();
 })().catch(e => { console.error('FALHOU:', e); process.exit(1); });
