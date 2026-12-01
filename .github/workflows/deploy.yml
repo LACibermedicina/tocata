@@ -1,0 +1,99 @@
+# Tocata — CI: testes em todo push. A publicação padrão é feita pela própria VPS (deploy/atualizar.sh, a cada 2 min),
+# que só publica commits cujo job "testes" passou:
+#   push em "teste" -> homologação https://tocata.m3d.pro/teste/   (/opt/tocata-teste, porta 3502)
+#   push em "main"  -> produção    https://tocata.m3d.pro/         (/opt/tocata,       porta 3501)
+# Modo alternativo (push por SSH): crie a variável de repositório DEPLOY_SSH=true e os secrets
+# VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_KNOWN_HOSTS e SERVIDOR_ENV (opcional) — ver tools/configurar-secrets.sh.
+name: deploy
+on:
+  push:
+    branches: [main, teste]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+    inputs:
+      ambiente: { description: 'producao ou teste', required: true, default: teste, type: choice, options: [teste, producao] }
+      configurar_vps: { description: 'Rodar setup-vps.sh antes (Docker, Nginx, SSL, UFW)', required: false, default: false, type: boolean }
+  workflow_call:
+    inputs:
+      ambiente: { required: true, type: string }
+      ref: { required: false, type: string, default: '' }
+    secrets:
+      VPS_HOST: { required: true }
+      VPS_USER: { required: true }
+      VPS_SSH_KEY: { required: true }
+      VPS_KNOWN_HOSTS: { required: true }
+      SERVIDOR_ENV: { required: false }
+concurrency:
+  group: deploy-${{ inputs.ambiente || github.ref_name }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || github.sha }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Sintaxe
+        run: |
+          for f in server.js lib/*.js tests/*.js; do node --check "$f"; done
+          bash -n deploy/setup-vps.sh && bash -n deploy/remote-deploy.sh && bash -n deploy/bootstrap-vps.sh && bash -n deploy/atualizar.sh && sh -n deploy/backup.sh
+      - name: Compilar a interface
+        run: cd front && npm install --no-audit --no-fund && node build.mjs ../public/index.html
+      - name: Testes de música (parser, juiz, dedilhados)
+        run: node tests/music.test.mjs
+      - name: Testes de API
+        run: |
+          DATA_DIR=$RUNNER_TEMP/td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false node server.js > $RUNNER_TEMP/srv.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:3999/healthz >/dev/null 2>&1 && break; sleep 0.5; done
+          node tests/api.test.js || (cat $RUNNER_TEMP/srv.log; exit 1)
+
+  publicar:
+    needs: testes
+    if: ${{ vars.DEPLOY_SSH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ${{ (inputs.ambiente || (github.ref_name == 'main' && 'producao' || 'teste')) }}
+    env:
+      AMBIENTE: ${{ inputs.ambiente || (github.ref_name == 'main' && 'producao' || 'teste') }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || github.sha }}" }
+      - name: Chave SSH
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+      - name: Enviar arquivos (rsync)
+        env: { HOST: "${{ secrets.VPS_HOST }}", USR: "${{ secrets.VPS_USER }}" }
+        run: |
+          DIR=/opt/tocata; [ "$AMBIENTE" = teste ] && DIR=/opt/tocata-teste
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+          ssh -i ~/.ssh/id_deploy "$USR@$HOST" "sudo mkdir -p $DIR && sudo chown \$(id -u):\$(id -g) $DIR"
+          rsync -az --delete -e "ssh -i ~/.ssh/id_deploy" \
+            --exclude '.git/' --exclude 'data/' --exclude '.env' --exclude '.env.gerado' --exclude '.env.segredos' --exclude 'node_modules/' \
+            ./ "$USR@$HOST:$DIR/"
+      - name: Segredos do servidor (SERVIDOR_ENV -> .env.segredos)
+        env: { HOST: "${{ secrets.VPS_HOST }}", USR: "${{ secrets.VPS_USER }}", SENV: "${{ secrets.SERVIDOR_ENV }}" }
+        run: |
+          if [ -n "$SENV" ]; then
+            printf '%s\n' "$SENV" | ssh -i ~/.ssh/id_deploy "$USR@$HOST" "umask 077; cat > $DIR/.env.segredos"
+          else echo "SERVIDOR_ENV vazio: leitura de PDF por IA desativada (MusicXML, MIDI e o editor continuam funcionando)."; fi
+      - name: Configurar VPS (primeira vez ou sob demanda)
+        env: { HOST: "${{ secrets.VPS_HOST }}", USR: "${{ secrets.VPS_USER }}", FORCE: "${{ inputs.configurar_vps }}" }
+        run: |
+          ssh -i ~/.ssh/id_deploy "$USR@$HOST" "if [ '$FORCE' = 'true' ] || [ ! -f $DIR/.env ]; then sudo bash $DIR/deploy/setup-vps.sh --ambiente $AMBIENTE; else echo 'VPS já configurada'; fi"
+      - name: Publicar com rollback
+        env: { HOST: "${{ secrets.VPS_HOST }}", USR: "${{ secrets.VPS_USER }}" }
+        run: ssh -i ~/.ssh/id_deploy "$USR@$HOST" "sudo bash $DIR/deploy/remote-deploy.sh --ambiente $AMBIENTE"
+      - name: Verificar no domínio
+        run: |
+          URL=https://tocata.m3d.pro/; [ "$AMBIENTE" = teste ] && URL=https://tocata.m3d.pro/teste/
+          for i in $(seq 1 10); do curl -fsS "${URL}versao" && exit 0; sleep 3; done
+          echo "::warning::$URL ainda não respondeu (DNS/SSL pendente?). O container está saudável na VPS."
