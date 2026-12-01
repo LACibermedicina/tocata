@@ -1,0 +1,15 @@
+{
+  "name": "tocata",
+  "version": "0.1.0-alpha",
+  "description": "Tocata: partitura em PDF vira playlist e estação de prática gamificada, com correção nota a nota e dedilhado 3D",
+  "main": "server.js",
+  "private": true,
+  "type": "commonjs",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "reset-root": "node server.js --reset-root",
+    "front": "npm --prefix front install && npm --prefix front run build",
+    "test": "make test"
+  }
+}

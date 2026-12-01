@@ -1,0 +1,35 @@
+# Tocata — stack de um ambiente (producao ou teste). Uso pelo deploy:
+#   docker compose -p tocata        --env-file .env up -d --build   (produção, porta 3501)
+#   docker compose -p tocata-teste  --env-file .env up -d --build   (homologação /teste/, porta 3502)
+# Banco SQLite e uploads ficam em DATA_PATH no host (backup diário: deploy/backup.sh).
+services:
+  app:
+    image: tocata:${AMBIENTE:-producao}
+    build: .
+    container_name: ${CONTAINER:-tocata-app}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+      - path: .env.gerado
+        required: false
+      - path: .env.segredos
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:${PORT_HOST:-3501}:3000"
+    volumes:
+      - ${DATA_PATH:-/var/lib/tocata}:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
