@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tocata · Privacidade</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#100d1c);--ink:light-dark(#17122b,#eeeaf7);--muted:light-dark(#5d5775,#a7a0c0);--line:light-dark(#e4e0ee,#2b2542)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:40px 16px 64px}
+h1{font:800 36px/1.1 Outfit,Inter,sans-serif;margin:0 0 8px}h2{font:700 20px/1.2 Outfit,Inter,sans-serif;margin:28px 0 6px}
+p,li{color:var(--ink)}.muted{color:var(--muted);font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+a{color:#c0392b}
+</style>
+</head>
+<body>
+<main>
+<h1>Política de privacidade do Tocata</h1>
+<p class="muted">Versão 2026-11-30 · Lei Geral de Proteção de Dados (Lei 13.709/2018)</p>
+
+<p>O Tocata é um serviço da M3D.pro para estudo de música. Esta página diz quais dados guardamos, por quê e como você controla cada um deles.</p>
+
+<h2>O que guardamos</h2>
+<table>
+<thead><tr><th>Dado</th><th>Para quê</th><th>Base legal</th></tr></thead>
+<tbody>
+<tr><td>Nome, e-mail e senha (guardada só como hash scrypt)</td><td>Criar e proteger sua conta</td><td>Execução do serviço (art. 7º, V)</td></tr>
+<tr><td>Partituras que você envia ou salva e o texto das notas</td><td>Montar playlists e práticas</td><td>Consentimento (art. 7º, I)</td></tr>
+<tr><td>Resultados das práticas: precisão, estrelas, pontos, compassos</td><td>Mostrar seu progresso e o da turma ao professor</td><td>Consentimento (art. 7º, I)</td></tr>
+<tr><td>Registros de acesso (data, ação, IP)</td><td>Segurança e prevenção de abuso</td><td>Obrigação legal e legítimo interesse (art. 7º, II e IX; Marco Civil, art. 15)</td></tr>
+</tbody>
+</table>
+
+<h2>O que não guardamos</h2>
+<p>O áudio do microfone é analisado só no seu aparelho, em tempo real, e não é enviado nem gravado. Gravações que você escolhe analisar também ficam no navegador.</p>
+
+<h2>Leitura por inteligência artificial</h2>
+<p>Quando você pede a leitura de uma partitura, o arquivo é enviado à API da Anthropic (Claude) só para transcrever as notas. A M3D.pro não autoriza uso desse conteúdo para treinar modelos. Se preferir não enviar, importe MusicXML ou MIDI, ou digite as notas no editor.</p>
+
+<h2>Quem vê seus dados</h2>
+<ul>
+<li>Você vê tudo o que é seu.</li>
+<li>O professor da sua turma vê o resumo das suas práticas nas partituras da turma: número de sessões, precisão média, XP e data da última prática.</li>
+<li>Administradores veem nome, e-mail e papel das contas para dar suporte.</li>
+</ul>
+
+<h2>Seus direitos</h2>
+<p>Na aba <b>Conta</b> você pode baixar todos os seus dados em JSON (portabilidade), trocar a senha e excluir a conta. A exclusão apaga partituras, práticas e vínculos com turmas na hora; nos registros de acesso, o IP é apagado. Para corrigir dados ou revogar o consentimento, use o canal de contato indicado em <a href="https://m3d.pro" rel="noopener">m3d.pro</a>.</p>
+
+<h2>Por quanto tempo</h2>
+<p>Enquanto a conta existir. Cópias de segurança são mantidas por 14 dias e depois descartadas.</p>
+
+<h2>Segurança</h2>
+<p>Conexão HTTPS, senhas com hash scrypt, sessões em cookie HttpOnly, proteção contra envio cruzado de formulários e limites de tentativas.</p>
+
+<p class="muted"><a href="./">Voltar ao Tocata</a></p>
+</main>
+</body>
+</html>

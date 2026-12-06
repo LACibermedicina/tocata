@@ -1,0 +1,8 @@
+.git
+front/node_modules
+data
+.env
+.env.gerado
+.env.segredos
+*.log
+tools

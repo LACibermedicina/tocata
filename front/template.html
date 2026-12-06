@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tocata</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: estudo de música, vivo mas claro
+   IDEA a sala de ensaio à noite: palco escuro com as cores dos boomwhackers caindo como notas
+   PICTURE o palco do jogo (fall notes) ao lado do instrumento em 3D, ambos funcionando
+   COLOUR palco índigo #17122b de ponta a ponta; papel branco embaixo; vermelho Dó #e5302b no play; 12 cores por nota
+   TYPE Outfit 700 nos títulos + Inter no texto
+   LAYOUT laptop: barra, palco 60% + coluna 3D/professor, faixa de transporte, abas; celular: palco, 3D, controles, abas */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#100d1c);--ink:light-dark(#17122b,#eeeaf7);--muted:light-dark(#5d5775,#a7a0c0);--line:light-dark(#e4e0ee,#2b2542);--panel:light-dark(#f7f5fb,#17132a);--stage:#17122b;--stage2:#211a3d;--sink:#0f0b1f;--sink-ink:#eeeaf7;--sink-muted:#a49cc4;--accent:#e5302b;--violet:#6a4ba1;--good:#169b62;--bad:#d92d3e;
+--pc0:#e5302b;--pc1:#f0562a;--pc2:#f58a1f;--pc3:#f6b21b;--pc4:#f2d51a;--pc5:#5cb946;--pc6:#1fa38f;--pc7:#1a8fd6;--pc8:#3f63c4;--pc9:#6a4ba1;--pc10:#a24fa6;--pc11:#e04e96}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #f6b21b;outline-offset:2px}
+.sink{background:var(--stage);color:var(--sink-ink)}
+.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px max(2vw,16px);background:var(--sink);border-bottom:1px solid #2b2448}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand b{font:800 22px/1 Outfit,sans-serif;letter-spacing:-.02em}
+.brand small{color:var(--sink-muted);font-size:13px}
+.sel{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sink-muted)}
+.sel select{max-width:230px}
+.sel select,.ctl select,.ctl input[type=number]{min-height:40px;border-radius:10px;border:1px solid #3b3360;background:#221b3f;color:var(--sink-ink);padding:0 10px;font-size:15px}
+#flags{display:flex;gap:4px}
+.flag{border:2px solid transparent;background:none;border-radius:6px;padding:3px;line-height:0;min-height:30px}
+.flag.on{border-color:#f6b21b}.flag svg{border-radius:3px;display:block}
+.desk{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;padding:14px max(2vw,16px) 0}
+.win{background:var(--stage2);border:1px solid #30284f;border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.wt{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:13px;color:var(--sink-muted);border-bottom:1px solid #30284f;background:#1b1534}
+.wt .dots{display:flex;gap:6px}.wt .dots i{width:11px;height:11px;border-radius:50%;background:#ff5f57}.wt .dots i:nth-child(2){background:#febc2e}.wt .dots i:nth-child(3){background:#28c840}
+.wt b{color:var(--sink-ink);font-weight:600;white-space:nowrap}
+.wt>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wt .r{margin-left:auto;display:flex;gap:14px;align-items:center}
+.stage-wrap{position:relative;height:clamp(360px,58vh,580px)}
+#stage{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hud{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:18px;align-items:flex-start;pointer-events:none}
+.hud div{display:flex;flex-direction:column;font-size:12px;color:var(--sink-muted)}
+.hud b{font:700 22px/1.1 Outfit,sans-serif;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hud .stars{margin-left:auto;flex-direction:row;gap:2px}
+.hud .stars i{width:22px;height:22px;background:#3b3360;clip-path:polygon(50% 4%,62% 37%,97% 38%,69% 59%,79% 94%,50% 73%,21% 94%,31% 59%,3% 38%,38% 37%)}
+.hud .stars i.on{background:#f6b21b}
+#overlay{position:absolute;inset:auto 0 38% 0;display:flex;justify-content:center;pointer-events:none}
+#overlay p{margin:0;background:rgba(15,11,31,.82);border:1px solid #3b3360;padding:12px 18px;border-radius:12px;max-width:min(90%,420px);text-align:center;font-weight:500}
+.side{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:14px}
+.three-wrap{position:relative;min-height:260px;flex:1}
+#three{position:absolute;inset:0}
+#three canvas{display:block}
+.now{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 12px;border-top:1px solid #30284f}
+#now-note{font:800 28px/1 Outfit,sans-serif;padding:8px 12px;border-radius:10px;background:var(--nc,transparent);color:#17122b;min-width:84px;text-align:center;white-space:nowrap}
+#now-fing{font-size:13px;color:var(--sink-muted);line-height:1.35}
+.next{font-size:12px;color:var(--sink-muted);text-align:right}.next b{display:block;font:700 18px/1.1 Outfit,sans-serif;color:var(--sink-ink);white-space:nowrap}
+#coach{padding:12px 14px;border-radius:14px;background:#221b3f;border:1px solid #3b3360;display:grid;gap:10px}
+#coach[data-tone=bad]{border-color:#d92d3e;background:#2c1630}
+#coach[data-tone=good]{border-color:#169b62;background:#14271f}
+#coach h3{font-size:13px;font-family:Inter,sans-serif;font-weight:600;color:var(--sink-muted);letter-spacing:0}
+#coach-text{margin:0;font-weight:500;min-height:3em}
+.meters{display:grid;grid-template-columns:auto minmax(0,1fr) 64px;gap:6px 10px;align-items:center;font-size:12px;color:var(--sink-muted)}
+.meter{position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,#d92d3e 0,#f6b21b 30%,#169b62 45%,#169b62 55%,#f6b21b 70%,#d92d3e 100%);opacity:.85}
+.meter i{position:absolute;top:-4px;width:4px;height:18px;margin-left:-2px;background:#fff;border-radius:2px;left:50%;transition:left .15s}
+.meters span:last-child,.meters .v{text-align:right;font-variant-numeric:tabular-nums;color:var(--sink-ink)}
+.transport{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:14px max(2vw,16px) 18px}
+.play{width:56px;height:56px;border-radius:50%;border:0;background:var(--accent);color:#fff;display:grid;place-items:center;box-shadow:0 0 0 4px rgba(229,48,43,.25)}
+.ic{width:44px;height:44px;border-radius:12px;border:1px solid #3b3360;background:#221b3f;color:var(--sink-ink);display:grid;place-items:center}
+.ctl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sink-muted)}
+.ctl b{color:var(--sink-ink);font-variant-numeric:tabular-nums;min-width:3.2em}
+input[type=range]{accent-color:#f6b21b;width:140px;height:44px}
+.seg{display:inline-flex;border:1px solid #3b3360;border-radius:10px;overflow:hidden}
+.seg label{position:relative}.seg input{position:absolute;opacity:0;inset:0}
+.seg span{display:block;padding:9px 12px;font-size:13px;color:var(--sink-muted);white-space:nowrap}
+.seg input:checked+span{background:#f6b21b;color:#17122b;font-weight:600}
+.seg input:focus-visible+span{outline:3px solid #fff;outline-offset:-3px}
+.chk{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--sink-muted);min-height:44px}
+.chk input{width:18px;height:18px;accent-color:#f6b21b}
+details.more{width:100%}
+details.more summary{cursor:pointer;font-size:13px;color:var(--sink-muted);min-height:32px;display:flex;align-items:center}
+details.more .grid{display:flex;flex-wrap:wrap;gap:10px 18px;padding-top:8px}
+#keys-help{font-size:12px;color:var(--sink-muted);width:100%;margin:0}
+.lower{padding:clamp(20px,3vw,36px) max(2vw,16px) 40px;max-width:1240px;margin:0 auto}
+.tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin-bottom:18px}
+.tab{flex:none;border:0;background:none;padding:12px 14px;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;white-space:nowrap;min-height:44px}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.panel h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:6px}
+.muted{color:var(--muted);font-size:14px}
+#playlist{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.trk{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.trk.phrase{border-style:dashed}
+.trk .ic{background:var(--stage);color:#fff;border:0}
+.tt{display:flex;flex-direction:column}.tt small{color:var(--muted);font-size:13px}
+.ghost{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:8px 12px;min-height:40px;font-size:14px;font-weight:500}
+.ghost:hover{border-color:var(--violet)}
+.primary{border:0;background:var(--accent);color:#fff;border-radius:10px;padding:10px 16px;min-height:44px;font-weight:600}
+.primary:disabled{opacity:.45;cursor:not-allowed}
+.imp{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:12px}
+#drop{border:2px dashed var(--line);border-radius:14px;padding:22px;display:grid;gap:10px;justify-items:start;background:var(--panel)}
+#drop.over{border-color:var(--accent)}
+#drop input{font-size:14px}
+#demos{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:8px}
+#demos button{text-align:left;display:flex;flex-direction:column}#demos small{color:var(--muted);font-size:12px}
+#review{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;margin-top:18px}
+#review.has-pages{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#pages{display:grid;gap:10px;max-height:640px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
+#review:not(.has-pages) #pages{display:none}
+#pages img{width:100%;display:block}#pages figcaption{font-size:12px;color:#5d5775}#pages figure{margin:0}
+#editor{width:100%;min-height:340px;border-radius:12px;border:1px solid var(--line);padding:12px;font:14px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--panel);resize:vertical}
+#editor-errors{margin:8px 0;padding-left:18px;font-size:13px;color:var(--bad)}#editor-errors .ok{color:var(--good);list-style:none;margin-left:-18px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#import-status,#rec-status{font-size:14px;color:var(--muted);margin:8px 0}
+.rep-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:18px;align-items:start}
+.lvl{border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--panel);display:grid;gap:4px}
+.lvl b{font:700 22px/1.1 Outfit,sans-serif}.lvl span{color:var(--muted);font-size:14px}
+.lvl .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;padding:0;border:0}.lvl .bar i{display:block;height:100%;background:var(--violet)}
+.res{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:18px;align-items:center;border:1px solid var(--line);border-radius:14px;padding:14px}
+.star{width:34px;height:34px;fill:var(--line)}.star.on{fill:#f6b21b}
+.big{font:800 clamp(34px,5vw,52px)/1 Outfit,sans-serif;display:flex;flex-direction:column}.big small{font:500 13px Inter,sans-serif;color:var(--muted)}
+.counts{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:4px 14px;font-size:14px;color:var(--muted)}
+.counts b{color:var(--ink);font-variant-numeric:tabular-nums;margin-right:4px}
+.heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
+.cell{border:0;border-radius:10px;padding:8px 4px;min-height:52px;display:flex;flex-direction:column;align-items:center;background:color-mix(in srgb,#169b62 calc(var(--r)*100%),#d92d3e);color:#fff}
+.cell b{font:700 16px Outfit,sans-serif}.cell small{font-size:12px}
+.panel h3{font-size:18px;margin:20px 0 8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips span{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:13px}
+.hist{width:100%;border-collapse:collapse;font-size:14px}.hist th,.hist td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}.hist .r{text-align:right;white-space:nowrap}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:14px}
+.how div{border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--panel)}
+.how h3{margin:0 0 6px;font-size:17px}.how p{margin:0;font-size:14px;color:var(--muted)}
+footer{padding:16px max(2vw,16px) 28px;font-size:13px;color:var(--muted);border-top:1px solid var(--line);max-width:1240px;margin:0 auto}
+.loading{position:fixed;inset:0;display:grid;place-items:center;background:var(--stage);color:#eeeaf7;z-index:9;font:600 16px Inter,sans-serif}
+body.ready .loading{display:none}
+@media(max-width:980px){.desk{grid-template-columns:minmax(0,1fr)}.side{grid-template-rows:auto auto}.three-wrap{min-height:300px}}
+@media(max-width:720px){.wt .r{display:none}.bar .sel{flex:1 1 40%}.bar .sel select{width:100%}.imp,#review.has-pages,.rep-top,.res{grid-template-columns:minmax(0,1fr)}.trk{grid-template-columns:auto minmax(0,1fr) auto}.trk .wav{display:none}.stage-wrap{height:min(62vh,480px)}input[type=range]{width:110px}.hud b{font-size:18px}.brand small{display:none}}
+@media(max-width:600px){table{font-size:13px}.hist thead{display:none}.hist tr{display:grid;padding-block:8px}.hist td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.hist td::before{content:attr(data-l);color:var(--muted)}}
+@media(prefers-reduced-motion:reduce){.meter i{transition:none}}
+</style>
+</head>
+<body>
+<div class="loading">Carregando o Tocata…</div>
+<div class="sink">
+  <header class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#211a3d"/><rect x="7" y="8" width="6" height="16" rx="3" fill="#e5302b"/><rect x="17" y="13" width="6" height="12" rx="3" fill="#f6b21b"/><rect x="27" y="6" width="6" height="20" rx="3" fill="#1a8fd6"/><rect x="5" y="29" width="30" height="3" rx="1.5" fill="#fff"/></svg>
+      <div><b>Tocata</b><br><small>PDF → playlist → estação de prática</small></div>
+    </div>
+    <label class="sel"><span data-i18n="piece">Peça</span><select id="piece"></select></label>
+    <label class="sel"><span data-i18n="part">Parte</span><select id="part"></select></label>
+    <label class="sel"><span data-i18n="instrument">Instrumento</span><select id="inst"></select></label>
+    <div id="flags" role="group" aria-label="Idioma"></div>
+  </header>
+  <main class="desk">
+    <section class="win" aria-label="Estação de prática">
+      <div class="wt"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b data-i18n="practice">Estação de prática</b><span>·</span><span id="piece-title"></span><span class="r"><span id="piece-sub"></span></span></div>
+      <div class="stage-wrap">
+        <canvas id="stage" aria-label="Notas caindo em direção à linha de ataque"></canvas>
+        <div class="hud">
+          <div><span data-i18n="score">Pontos</span><b id="hud-score">0</b></div>
+          <div><span data-i18n="combo">Combo</span><b id="hud-combo">0</b></div>
+          <div><span data-i18n="accuracy">Precisão</span><b id="hud-acc">–</b></div>
+          <div><span data-i18n="measure">Compasso</span><b id="hud-measure">1/1</b></div>
+          <div class="stars" id="hud-stars" aria-label="Estrelas"><i></i><i></i><i></i></div>
+        </div>
+        <div id="overlay"><p id="overlay-text">Toque ▶ para começar.</p></div>
+      </div>
+    </section>
+    <div class="side">
+      <section class="win" aria-label="Dedilhado 3D">
+        <div class="wt"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b data-i18n="fingering3d">Dedilhado 3D</b><span>·</span><span id="inst-title"></span><span class="r">arraste para girar</span></div>
+        <div class="three-wrap"><div id="three"></div></div>
+        <div class="now"><div id="now-note">–</div><div id="now-fing"></div><div class="next"><span data-i18n="next">Próxima</span><b id="next-note">–</b></div></div>
+      </section>
+      <section id="coach" data-tone="info" aria-live="polite">
+        <h3 data-i18n="coach">Professor</h3>
+        <p id="coach-text"></p>
+        <div class="meters">
+          <span data-i18n="tuning">Afinação</span><div class="meter"><i id="m-cents"></i></div><span class="v" id="m-cents-v">–</span>
+          <span data-i18n="timing">Tempo</span><div class="meter"><i id="m-time"></i></div><span class="v" id="m-time-v">–</span>
+        </div>
+      </section>
+    </div>
+  </main>
+  <section class="transport" aria-label="Controles">
+    <button id="btn-play" class="play" aria-label="Tocar"></button>
+    <button id="btn-restart" class="ic" data-i18n-title="restart"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/></svg></button>
+    <label class="ctl"><span data-i18n="tempo">Andamento</span><input type="range" id="speed" min="40" max="130" step="5" value="100"><b id="speed-v">100%</b></label>
+    <span class="ctl"><span data-i18n="loop">Trecho</span><select id="loop-a" aria-label="Compasso inicial"></select><span data-i18n="to">ao</span><select id="loop-b" aria-label="Compasso final"></select></span>
+    <label class="chk"><input type="checkbox" id="repeat"> repetir</label>
+    <div class="seg" role="radiogroup" aria-label="Modo"><label><input type="radio" name="mode" value="real" checked><span data-i18n="realtime">Tempo real</span></label><label><input type="radio" name="mode" value="wait"><span data-i18n="waitMode">Espera</span></label></div>
+    <div class="seg" role="radiogroup" aria-label="Visual"><label><input type="radio" name="view" value="fall" checked><span data-i18n="fall">Fall notes</span></label><label><input type="radio" name="view" value="highway"><span data-i18n="highway">Pista por corda</span></label><label><input type="radio" name="view" value="staff"><span data-i18n="staff">Partitura</span></label></div>
+    <label class="ctl"><span data-i18n="input">Entrada</span><select id="in-select"><option value="sim" data-i18n="inSim">Aluno simulado (demonstração)</option><option value="keys" data-i18n="inKeys">Teclado do computador</option><option value="mic" data-i18n="inMic">Microfone</option><option value="midi" data-i18n="inMidi">Teclado MIDI</option></select></label>
+    <details class="more"><summary data-i18n="settings">Ajustes</summary><div class="grid">
+      <label class="chk"><input type="checkbox" id="guide" checked> <span data-i18n="guide">Ouvir a melodia</span></label>
+      <label class="chk"><input type="checkbox" id="accomp" checked> <span data-i18n="accomp">Acompanhamento</span></label>
+      <label class="chk"><input type="checkbox" id="metro" checked> <span data-i18n="metronome">Metrônomo</span></label>
+      <label class="ctl"><span data-i18n="level">Nível</span><select id="level"><option value="iniciante" data-i18n="beginner">Iniciante</option><option value="intermediario" data-i18n="intermediate">Intermediário</option><option value="avancado" data-i18n="advanced">Avançado</option></select></label>
+      <label class="ctl"><span data-i18n="names">Nomes das notas</span><select id="names"><option value="solf">Dó Ré Mi</option><option value="en">C D E</option></select></label>
+      <label class="ctl"><span data-i18n="transpose">Transpor (semitons)</span><input type="number" id="transpose" value="0" min="-24" max="24" style="width:76px"></label>
+      <label class="ctl"><span data-i18n="latency">Latência (ms)</span><input type="range" id="latency" min="0" max="300" step="10" value="120"><b id="latency-v">120</b></label>
+      <label class="ctl"><span data-i18n="a4">Lá de referência (Hz)</span><input type="number" id="a4" value="440" min="415" max="466" style="width:84px"></label>
+    </div></details>
+    <p id="keys-help" data-i18n="keysHelp"></p>
+  </section>
+</div>
+<div class="lower">
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-i18n="tabPlaylist">Playlist</button>
+    <button class="tab" role="tab" aria-selected="false" data-i18n="tabImport">Importar e revisar</button>
+    <button class="tab" role="tab" aria-selected="false" data-i18n="tabRecord">Analisar gravação</button>
+    <button class="tab" role="tab" aria-selected="false" data-i18n="tabReport">Relatório</button>
+    <button class="tab" role="tab" aria-selected="false" data-i18n="tabHow">Como funciona</button>
+  </nav>
+  <section class="panel">
+    <h2>Playlist de estudo</h2>
+    <p class="muted">Gerada da partitura: peça inteira em três andamentos, melodia isolada, play-along e frases curtas para repetir. ▶ ouve, Praticar abre o trecho no jogo.</p>
+    <ul id="playlist"></ul>
+  </section>
+  <section class="panel" hidden>
+    <h2>Importe a partitura e confira as notas</h2>
+    <div class="imp">
+      <div id="drop">
+        <b data-i18n="dropHere">Solte aqui um PDF, foto da partitura, MusicXML ou MIDI</b>
+        <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.musicxml,.xml,.mxl,.mid,.midi,.txt,application/pdf,image/*">
+        <div class="row"><button id="btn-omr" class="primary" disabled data-i18n="readAI">Ler partitura com IA</button><span id="omr-note" class="muted"></span></div>
+        <p id="import-status"></p>
+      </div>
+      <div><p class="muted" data-i18n="examples">Ou comece por um exemplo</p><div id="demos"></div></div>
+    </div>
+    <div id="review">
+      <div id="pages"></div>
+      <div>
+        <p class="muted" data-i18n="editorHelp"></p>
+        <textarea id="editor" spellcheck="false" aria-label="Notas da partitura em texto"></textarea>
+        <ul id="editor-errors"></ul>
+        <button id="btn-apply" class="primary" data-i18n="apply">Aplicar e praticar</button>
+      </div>
+    </div>
+  </section>
+  <section class="panel" hidden>
+    <h2>Toque gravado, correção nota a nota</h2>
+    <p class="muted" data-i18n="recHelp"></p>
+    <div class="row"><input type="file" id="rec-file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm"><button id="btn-review" class="primary" disabled data-i18n="review">Rever no jogo</button></div>
+    <p id="rec-status"></p>
+  </section>
+  <section class="panel" hidden>
+    <h2>Seu progresso</h2>
+    <div id="report"></div>
+  </section>
+  <section class="panel" hidden>
+    <h2>Como o Tocata ensina</h2>
+    <div class="how">
+      <div><h3>1. Lê a partitura</h3><p>O PDF vira imagens; a IA transcreve as notas para um texto simples. Você confere cada compasso ao lado da página antes de praticar.</p></div>
+      <div><h3>2. Monta a playlist</h3><p>Peça inteira a 100, 75 e 50%, melodia sozinha, play-along e frases de 2 a 4 compassos, sintetizadas no navegador.</p></div>
+      <div><h3>3. Ouve você tocar</h3><p>Microfone (algoritmo MPM, no próprio aparelho), teclado MIDI ou o teclado do computador. Nota, afinação em cents e atraso em ms.</p></div>
+      <div><h3>4. Corrige na hora</h3><p>Nota errada mostra o que você tocou, o que era e o dedilhado certo em 3D; o modo Espera só avança quando acerta.</p></div>
+    </div>
+    <h3>Limites desta versão</h3>
+    <p class="muted">Detecção monofônica (melodia); acordes de piano só por MIDI ou teclado. Tabelas de dedilhado padrão para estudo: flauta doce barroca, Boehm, saxofone e clarinete simplificados. Nesta visualização o microfone pode estar bloqueado pelo navegador: use "Analisar gravação" ou abra o Tocata em tocata.m3d.pro.</p>
+  </section>
+</div>
+<footer><span data-i18n="sample"></span> Protótipo v0.1.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<script>/*APP*/</script>
+</body>
+</html>
