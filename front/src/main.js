@@ -670,13 +670,14 @@ function boot() {
   $('#keys-help').hidden = true; $('#lat-ctl').hidden = true;
   libUI = createLibraryUI(app);
   go('biblioteca', { focus: false });
+  // a tela "Carregando…" só sai depois de o servidor dizer se há sessão: sem login, nada do app aparece
   initServer(app).then(s => {
     srv = s;
+    document.body.classList.add('ready');
     if (!s) return libUI.start(new LocalLibrary());
     // com troca de senha pendente, a biblioteca só abre depois da troca (o servidor recusa o resto até lá)
     s.onLogin = () => { if (!s.started) { s.started = true; libUI.start(new ServerLibrary()); } };
     if (s.user && !s.user.trocar_senha) s.onLogin();
   });
-  document.body.classList.add('ready');
 }
 boot();

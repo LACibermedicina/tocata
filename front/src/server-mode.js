@@ -87,7 +87,8 @@ export async function initServer(app) {
     if (!sessao || !('usuario' in sessao)) return null;
   } catch (e) { return null; }
   const srv = { user: sessao.usuario, pid: null };
-  document.body.classList.add('server');
+  // "trancado": o app fica invisível (e fora do alcance do teclado e do leitor de tela) até login e troca obrigatória
+  document.body.classList.add('server', 'trancado');
   injectStyles();
   aoExigirTroca = () => { if (srv.user && !document.querySelector('#troca-obrig')) { srv.user.trocar_senha = true; trocaObrigatoria(srv, app); } };
   const token = (location.hash.match(/(?:^#|&)definir-senha=([A-Za-z0-9_-]{30,60})/) || [])[1];
@@ -195,7 +196,9 @@ async function showLink(srv, app, token) {
 }
 
 // senha inicial do root ou troca exigida pelo administrador: nada além da troca até ela acontecer
+const liberar = () => document.body.classList.remove('trancado');
 function trocaObrigatoria(srv, app) {
+  document.body.classList.add('trancado');
   const min = srv.user.senha_minima || 8;
   const m = modal(`<h2>Troque sua senha</h2>
     <p>${srv.user.papel === 'root' ? 'Este é o primeiro acesso com a senha inicial.' : 'O administrador pediu que você troque a senha.'} Escolha uma senha nova para continuar.</p>
@@ -216,6 +219,7 @@ function trocaObrigatoria(srv, app) {
       await api('POST', 'api/auth/senha', { atual: m.box.querySelector('#to-atual').value, nova });
       srv.user.trocar_senha = false;
       m.close();
+      liberar();
       app.setCoach('Senha trocada. Bons estudos!', 'good');
       srv.onLogin?.();
     } catch (ex) { err.textContent = ex.message; }
@@ -242,7 +246,7 @@ function afterLogin(srv, app) {
   app.on('section', name => { if (name === 'conta') renderConta(srv, app, sec.querySelector('#conta'), chip); });
   app.refreshOMR();
   if (u.trocar_senha) trocaObrigatoria(srv, app);
-  else srv.onLogin?.();
+  else { liberar(); srv.onLogin?.(); }
 }
 
 async function renderConta(srv, app, el, chip) {
@@ -467,7 +471,9 @@ async function renderConta(srv, app, el, chip) {
 
 function injectStyles() {
   const s = document.createElement('style');
-  s.textContent = `#auth{position:fixed;inset:0;z-index:45;background:radial-gradient(circle at 30% 20%,#2a2050,#100c20);display:grid;place-items:center;padding:16px;overflow:auto}
+  s.textContent = `body.trancado>:not(#auth):not(.modal-bg):not(.loading){visibility:hidden!important}
+body.trancado .modal-bg{background:radial-gradient(circle at 30% 20%,#2a2050,#100c20)}
+#auth{position:fixed;inset:0;z-index:45;background:radial-gradient(circle at 30% 20%,#2a2050,#100c20);display:grid;place-items:center;padding:16px;overflow:auto}
 .auth-card{width:min(100%,420px);background:#1b1534;border:1px solid #3b3360;border-radius:18px;padding:28px;color:#eeeaf7;display:grid;gap:12px}
 .auth-card h1{font-size:40px}.auth-card p{margin:0;color:#b9afd6}.auth-card b{color:#eeeaf7}
 .auth-tabs{display:flex;gap:6px}.auth-tabs button{flex:1;min-height:42px;border-radius:10px;border:1px solid #3b3360;background:none;color:#b9afd6;font-weight:600}

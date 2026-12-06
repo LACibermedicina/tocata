@@ -1,6 +1,6 @@
 {
   "name": "tocata",
-  "version": "0.3.0-alpha",
+  "version": "0.3.1-alpha",
   "description": "Tocata: partitura em PDF vira playlist e estação de prática gamificada, com correção nota a nota e dedilhado 3D",
   "main": "server.js",
   "private": true,

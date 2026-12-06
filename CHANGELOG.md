@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.1-alpha — 2026-12-06
+- No servidor, nada do app aparece antes do login: a tela "Carregando…" fica até o servidor responder e, sem sessão (ou com troca de senha obrigatória pendente), o app fica invisível e fora do alcance do teclado e do leitor de tela; só a tela de login, o link de senha ou a troca obrigatória aparecem.
+- Rodapé com a versão atual.
+
 ## v0.3.0-alpha — 2026-12-05
 Controle de credenciais e usuários.
 
