@@ -1,14 +1,82 @@
-// Tocata — modo servidor (tocata.m3d.pro): login, LGPD, seção Conta (turmas, administração) e registro das práticas.
-// A biblioteca de músicas e as playlists ficam em library.js / biblioteca.js.
+// Tocata — modo servidor (tocata.m3d.pro): login, links de convite/redefinição de senha, troca obrigatória,
+// seção Conta (perfil, senha, sessões ativas, turmas, administração de usuários e credenciais, auditoria, LGPD)
+// e registro das práticas. A biblioteca de músicas e as playlists ficam em library.js / biblioteca.js.
 const BASE = () => window.TOCATA_BASE || './';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let aoExigirTroca = null; // chamado quando o servidor responde que a senha precisa ser trocada
 async function api(metodo, rota, corpo) {
   const r = await fetch(BASE() + rota.replace(/^\//, ''), { method: metodo, credentials: 'same-origin', headers: { 'X-Tocata': '1', ...(corpo ? { 'Content-Type': 'application/json' } : {}) }, body: corpo ? JSON.stringify(corpo) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.erro || `Erro ${r.status}`);
+  if (!r.ok) {
+    if (r.status === 403 && j.trocar_senha) aoExigirTroca?.();
+    throw Object.assign(new Error(j.erro || `Erro ${r.status}`), { status: r.status, dados: j });
+  }
   return j;
 }
 const PAPEL = { root: 'Root', admin: 'Administrador', professor: 'Professor', aluno: 'Aluno' };
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const quando = d => d ? new Date(d).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '–';
+function aparelho(ua) {
+  if (!ua) return 'Navegador desconhecido';
+  const nav = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : ua.split(/[ /]/)[0];
+  const so = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return so ? `${nav} · ${so}` : nav;
+}
+const ACOES = {
+  login: 'Entrou', logout: 'Saiu', login_falhou: 'Senha errada', login_bloqueado: 'Tentou entrar bloqueado', conta_bloqueada: 'Conta bloqueada (tentativas)',
+  conta_desbloqueada: 'Conta desbloqueada', cadastro: 'Criou a conta', usuario_criado: 'Criou usuário', convite_aceito: 'Aceitou o convite',
+  senha_trocada: 'Trocou a senha', senha_troca_falhou: 'Errou a senha atual', senha_redefinida: 'Redefiniu a senha por link', link_senha_gerado: 'Gerou link de senha',
+  link_senha_revogado: 'Revogou link de senha', sessoes_encerradas: 'Encerrou sessões', sessao_encerrada: 'Encerrou uma sessão', troca_de_senha_exigida: 'Exigiu troca de senha',
+  usuario_editado: 'Editou usuário', perfil_editado: 'Editou o perfil', papel_alterado: 'Mudou papel', usuario_ativado: 'Ativou usuário', usuario_desativado: 'Desativou usuário',
+  usuario_excluido: 'Excluiu usuário', conta_excluida: 'Conta excluída', dados_exportados: 'Exportou os dados', consentimento: 'Aceitou a política'
+};
+
+// janela modal acessível (mesmo visual das janelas da Biblioteca); "fixa" não fecha com Esc nem clique fora
+function modal(html, { fixa = false, larga = false } = {}) {
+  const prev = document.activeElement;
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal${larga ? ' wide adm-modal' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
+  document.body.appendChild(bg);
+  const box = bg.firstElementChild, h = box.querySelector('h2');
+  if (h) { h.id = 'smh' + Math.random().toString(36).slice(2, 8); box.setAttribute('aria-labelledby', h.id); }
+  const onKey = e => {
+    if (e.key === 'Escape' && !fixa) { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
+    else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
+  };
+  function close() { bg.remove(); document.removeEventListener('keydown', onKey, true); prev?.focus?.(); }
+  document.addEventListener('keydown', onKey, true);
+  if (!fixa) bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+  setTimeout(() => (box.querySelector('[autofocus]') || box.querySelector('input, select') || box.querySelector('.primary') || box).focus());
+  return { box, close };
+}
+async function copiar(texto, inp) {
+  try { await navigator.clipboard.writeText(texto); return true; } catch (e) { inp?.select(); try { return document.execCommand('copy'); } catch (e2) { return false; } }
+}
+// mostra o link de convite/redefinição para o administrador repassar (o servidor não envia e-mail)
+function mostrarLink(link, nome) {
+  const url = location.origin + link.caminho;
+  const conv = link.tipo === 'convite';
+  const m = modal(`<h2>${conv ? 'Convite criado' : 'Link de nova senha'}</h2>
+    <p>Envie este link para <b>${esc(nome)}</b> por um canal seguro (mensagem direta, não em grupo). ${conv ? 'Ao abrir, a pessoa define a própria senha e aceita a política de privacidade.' : 'Ao abrir, a pessoa define uma senha nova; a senha antiga continua valendo até lá.'}</p>
+    <label>Link de uso único<input class="inp copy-inp" readonly value="${esc(url)}"></label>
+    <p class="muted">Vale até ${esc(quando(link.expira))} e só funciona uma vez. Este link não será mostrado de novo: se perder, gere outro (o anterior deixa de valer).</p>
+    <p class="msg" role="status"></p>
+    <div class="acts"><button class="ghost" data-x="fechar">Fechar</button><button class="primary" data-x="copiar" autofocus>Copiar link</button></div>`);
+  const inp = m.box.querySelector('.copy-inp');
+  inp.addEventListener('focus', () => inp.select());
+  m.box.addEventListener('click', async e => {
+    const b = e.target.closest('[data-x]'); if (!b) return;
+    if (b.dataset.x === 'fechar') return m.close();
+    m.box.querySelector('.msg').textContent = (await copiar(url, inp)) ? 'Link copiado.' : 'Não foi possível copiar: selecione o link e copie manualmente.';
+  });
+  return m;
+}
+const regraSenha = min => `Pelo menos ${min} caracteres. Uma frase curta é fácil de lembrar e difícil de adivinhar; evite senhas comuns, sequências e seu nome.`;
 
 export async function initServer(app) {
   let sessao;
@@ -21,36 +89,48 @@ export async function initServer(app) {
   const srv = { user: sessao.usuario, pid: null };
   document.body.classList.add('server');
   injectStyles();
-  if (!srv.user) showAuth(srv, app); else afterLogin(srv, app);
+  aoExigirTroca = () => { if (srv.user && !document.querySelector('#troca-obrig')) { srv.user.trocar_senha = true; trocaObrigatoria(srv, app); } };
+  const token = (location.hash.match(/(?:^#|&)definir-senha=([A-Za-z0-9_-]{30,60})/) || [])[1];
+  if (token) {
+    // o token sai da barra de endereço na hora (não fica no histórico nem é compartilhado por engano)
+    history.replaceState(null, '', location.pathname + location.search);
+    showLink(srv, app, token);
+  } else if (!srv.user) showAuth(srv, app);
+  else afterLogin(srv, app);
   srv.savePractice = async rec => {
-    if (!srv.user) return;
+    if (!srv.user || srv.user.trocar_senha) return;
     try { await api('POST', 'api/praticas', { ...rec, partitura_id: srv.pid }); } catch (e) { /* offline: segue local */ }
   };
   srv.markLoaded = id => { srv.pid = id || null; };
   return srv;
 }
 
-function showAuth(srv, app) {
+const LOGO = '<svg viewBox="0 0 40 40" width="48" height="48" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#211a3d"/><rect x="7" y="8" width="6" height="16" rx="3" fill="#e5302b"/><rect x="17" y="13" width="6" height="12" rx="3" fill="#f6b21b"/><rect x="27" y="6" width="6" height="20" rx="3" fill="#1a8fd6"/><rect x="5" y="29" width="30" height="3" rx="1.5" fill="#fff"/></svg>';
+function telaAuth(html) {
   const el = document.createElement('div');
   el.id = 'auth';
-  el.innerHTML = `<div class="auth-card">
-    <svg viewBox="0 0 40 40" width="48" height="48" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#211a3d"/><rect x="7" y="8" width="6" height="16" rx="3" fill="#e5302b"/><rect x="17" y="13" width="6" height="12" rx="3" fill="#f6b21b"/><rect x="27" y="6" width="6" height="20" rx="3" fill="#1a8fd6"/><rect x="5" y="29" width="30" height="3" rx="1.5" fill="#fff"/></svg>
-    <h1>Tocata</h1><p>Sua partitura em PDF vira playlist e estação de prática com correção nota a nota.</p>
+  el.innerHTML = `<div class="auth-card">${LOGO}<h1>Tocata</h1>${html}<div class="auth-flags"></div></div>`;
+  document.body.appendChild(el);
+  const fl = el.querySelector('.auth-flags');
+  fl.innerHTML = document.querySelector('#flags')?.innerHTML || '';
+  fl.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) { document.querySelector(`#flags [data-lang=${b.dataset.lang}]`)?.click(); fl.innerHTML = document.querySelector('#flags').innerHTML; } });
+  return el;
+}
+
+function showAuth(srv, app) {
+  const el = telaAuth(`<p>Sua partitura em PDF vira playlist e estação de prática com correção nota a nota.</p>
     <div class="auth-tabs" role="tablist"><button data-m="entrar" aria-selected="true">Entrar</button><button data-m="criar" aria-selected="false">Criar conta</button></div>
     <form id="f-auth" novalidate>
       <label class="only-criar">Nome<input id="a-nome" autocomplete="name" maxlength="80"></label>
       <label><span class="lbl-login">E-mail ou usuário</span><input id="a-login" autocomplete="username" maxlength="254" required></label>
-      <label>Senha<input id="a-senha" type="password" autocomplete="current-password" minlength="8" required></label>
+      <label>Senha<input id="a-senha" type="password" autocomplete="current-password" required aria-describedby="a-regra"></label>
+      <p class="only-criar auth-hint" id="a-regra">${esc(regraSenha(8))}</p>
       <label class="only-criar consent"><input type="checkbox" id="a-lgpd"> <span>Li e aceito a <a href="${BASE()}privacidade" target="_blank" rel="noopener">política de privacidade</a>. Minhas partituras e resultados ficam guardados para eu acompanhar meu progresso; o áudio do microfone é analisado só no meu aparelho.</span></label>
       <p id="a-erro" role="alert"></p>
       <button class="primary" id="a-ok">Entrar</button>
-    </form>
-    <div class="auth-flags"></div>
-  </div>`;
-  document.body.appendChild(el);
-  const fl = el.querySelector('.auth-flags');
-  fl.innerHTML = document.querySelector('#flags').innerHTML;
-  fl.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) { document.querySelector(`#flags [data-lang=${b.dataset.lang}]`)?.click(); fl.innerHTML = document.querySelector('#flags').innerHTML; } });
+      <button type="button" class="auth-link only-entrar" id="a-esqueci" aria-expanded="false">Esqueci a senha</button>
+      <p class="auth-hint" id="a-esqueci-txt" hidden>Por segurança, a senha é redefinida por um link de uso único. Peça ao seu professor ou ao administrador da escola para gerar o link em <b>Conta → Usuários</b>.</p>
+    </form>`);
   let modo = 'entrar';
   const setModo = m => {
     modo = m;
@@ -62,6 +142,7 @@ function showAuth(srv, app) {
     el.querySelector('#a-erro').textContent = '';
   };
   el.querySelector('.auth-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setModo(b.dataset.m); });
+  el.querySelector('#a-esqueci').addEventListener('click', e => { const p = el.querySelector('#a-esqueci-txt'); p.hidden = !p.hidden; e.currentTarget.setAttribute('aria-expanded', String(!p.hidden)); });
   el.querySelector('#f-auth').addEventListener('submit', async e => {
     e.preventDefault();
     const err = el.querySelector('#a-erro');
@@ -74,6 +155,68 @@ function showAuth(srv, app) {
       srv.user = r.usuario;
       el.remove();
       afterLogin(srv, app);
+    } catch (ex) { err.textContent = ex.message; }
+  });
+}
+
+// página aberta pelo link de convite ou de redefinição: a pessoa define a própria senha
+async function showLink(srv, app, token) {
+  const el = telaAuth('<p id="l-txt">Conferindo o link…</p><div id="l-corpo"></div>');
+  const corpo = el.querySelector('#l-corpo'), txt = el.querySelector('#l-txt');
+  let info;
+  try { info = await api('POST', 'api/auth/link/consultar', { token }); } catch (ex) {
+    txt.textContent = ex.message;
+    corpo.innerHTML = '<button class="primary" id="l-voltar">Ir para o login</button>';
+    corpo.querySelector('#l-voltar').addEventListener('click', () => { el.remove(); if (srv.user) afterLogin(srv, app); else showAuth(srv, app); });
+    return;
+  }
+  const conv = info.tipo === 'convite';
+  txt.innerHTML = `${conv ? 'Boas-vindas' : 'Olá'}, <b>${esc(info.nome)}</b>! ${conv ? 'Sua conta foi criada. Defina sua senha para começar.' : 'Defina sua nova senha.'}`;
+  corpo.innerHTML = `<form id="f-auth" novalidate>
+      <label>Login<input value="${esc(info.login)}" readonly autocomplete="username"></label>
+      <label>Nova senha<input id="l-senha" type="password" autocomplete="new-password" required aria-describedby="l-regra"></label>
+      <label>Repita a senha<input id="l-senha2" type="password" autocomplete="new-password" required></label>
+      <p class="auth-hint" id="l-regra">${esc(regraSenha(info.senha_minima))}</p>
+      ${info.precisa_consentimento ? `<label class="consent"><input type="checkbox" id="l-lgpd"> <span>Li e aceito a <a href="${BASE()}privacidade" target="_blank" rel="noopener">política de privacidade</a>. Minhas partituras e resultados ficam guardados para eu acompanhar meu progresso; o áudio do microfone é analisado só no meu aparelho.</span></label>` : ''}
+      <p id="a-erro" role="alert"></p>
+      <button class="primary">${conv ? 'Criar senha e entrar' : 'Salvar senha e entrar'}</button>
+      <p class="auth-hint">O link vale até ${esc(quando(info.expira))} e só pode ser usado uma vez.</p>
+    </form>`;
+  el.classList.add('criar');
+  corpo.querySelector('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const err = corpo.querySelector('#a-erro'), s1 = corpo.querySelector('#l-senha').value;
+    if (s1 !== corpo.querySelector('#l-senha2').value) { err.textContent = 'As duas senhas não são iguais.'; return; }
+    try {
+      await api('POST', 'api/auth/link/usar', { token, senha: s1, consentimento: corpo.querySelector('#l-lgpd')?.checked });
+      location.reload(); // recomeça já com a nova sessão
+    } catch (ex) { err.textContent = ex.message; }
+  });
+}
+
+// senha inicial do root ou troca exigida pelo administrador: nada além da troca até ela acontecer
+function trocaObrigatoria(srv, app) {
+  const min = srv.user.senha_minima || 8;
+  const m = modal(`<h2>Troque sua senha</h2>
+    <p>${srv.user.papel === 'root' ? 'Este é o primeiro acesso com a senha inicial.' : 'O administrador pediu que você troque a senha.'} Escolha uma senha nova para continuar.</p>
+    <form id="troca-obrig" class="form-grid">
+      <label>Senha atual<input id="to-atual" type="password" autocomplete="current-password" class="inp" required></label>
+      <label>Nova senha<input id="to-nova" type="password" autocomplete="new-password" class="inp" required aria-describedby="to-regra"></label>
+      <label>Repita a nova senha<input id="to-nova2" type="password" autocomplete="new-password" class="inp" required></label>
+      <p class="muted" id="to-regra">${esc(regraSenha(min))}</p>
+      <p class="erro" role="alert"></p>
+      <div class="acts"><button type="button" class="ghost" data-x="sair">Sair</button><button class="primary">Trocar senha</button></div>
+    </form>`, { fixa: true });
+  m.box.querySelector('[data-x=sair]').addEventListener('click', async () => { await api('POST', 'api/auth/sair').catch(() => {}); location.reload(); });
+  m.box.querySelector('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const err = m.box.querySelector('.erro'), nova = m.box.querySelector('#to-nova').value;
+    if (nova !== m.box.querySelector('#to-nova2').value) { err.textContent = 'As duas senhas novas não são iguais.'; return; }
+    try {
+      await api('POST', 'api/auth/senha', { atual: m.box.querySelector('#to-atual').value, nova });
+      srv.user.trocar_senha = false;
+      m.close();
+      app.setCoach('Senha trocada. Bons estudos!', 'good');
       srv.onLogin?.();
     } catch (ex) { err.textContent = ex.message; }
   });
@@ -83,10 +226,10 @@ function afterLogin(srv, app) {
   const u = srv.user;
   const chip = document.createElement('div');
   chip.className = 'user-chip';
-  chip.innerHTML = `<span>${esc(u.nome)} · ${esc(PAPEL[u.papel] || u.papel)}</span><button class="ghost" id="btn-sair">Sair</button>`;
+  chip.innerHTML = `<span class="uc-nome">${esc(u.nome)} · ${esc(PAPEL[u.papel] || u.papel)}</span><button class="ghost" id="btn-sair">Sair</button>`;
   document.querySelector('.top-r').appendChild(chip);
   chip.querySelector('#btn-sair').addEventListener('click', async () => { await api('POST', 'api/auth/sair').catch(() => {}); location.reload(); });
-  // seção Conta (perfil, turmas, administração, LGPD)
+  // seção Conta (perfil, senha, sessões, turmas, administração, LGPD)
   const nav = document.querySelector('#nav');
   const b = document.createElement('button');
   b.dataset.sec = 'conta'; b.setAttribute('aria-current', 'false');
@@ -96,70 +239,257 @@ function afterLogin(srv, app) {
   sec.id = 'sec-conta'; sec.className = 'sec'; sec.tabIndex = -1; sec.hidden = true; sec.setAttribute('aria-labelledby', 'h-conta');
   sec.innerHTML = '<div class="page" id="conta"></div>';
   document.querySelector('#conteudo').appendChild(sec);
-  app.on('section', name => { if (name === 'conta') renderConta(srv, app, sec.querySelector('#conta')); });
-  if (u.trocar_senha) app.setCoach('Primeiro acesso: troque a senha inicial em Conta.', 'bad');
+  app.on('section', name => { if (name === 'conta') renderConta(srv, app, sec.querySelector('#conta'), chip); });
   app.refreshOMR();
+  if (u.trocar_senha) trocaObrigatoria(srv, app);
+  else srv.onLogin?.();
 }
 
-async function renderConta(srv, app, el) {
+async function renderConta(srv, app, el, chip) {
   const u = srv.user;
+  const admin = ['admin', 'root'].includes(u.papel), prof = admin || u.papel === 'professor';
   el.innerHTML = '<p class="muted">Carregando…</p>';
   const prs = await api('GET', 'api/praticas').catch(() => ({ praticas: [], xp: 0 }));
-  let html = `<h1 id="h-conta">${esc(u.nome)}</h1><p class="muted">${esc(PAPEL[u.papel])}${u.email ? ' · ' + esc(u.email) : ''} · ${prs.xp.toLocaleString('pt-BR')} XP no servidor</p>
-  <div><h2>Últimas práticas</h2>${prs.praticas.length ? `<table class="hist"><thead><tr><th>Peça</th><th>Compassos</th><th class="r">Precisão</th><th class="r">Estrelas</th></tr></thead><tbody>${prs.praticas.slice(0, 10).map(p => `<tr><td>${esc(p.titulo)}</td><td>${esc(p.compassos)}</td><td class="r">${Math.round(p.precisao * 100)}%</td><td class="r">${'★'.repeat(p.estrelas)}${'☆'.repeat(3 - p.estrelas)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma prática registrada ainda.</p>'}</div>`;
-  if (['professor', 'admin', 'root'].includes(u.papel)) html += `<h2>Turmas</h2><form id="f-turma" class="row"><label class="sr-only" for="t-nome">Nome da nova turma</label><input id="t-nome" placeholder="Nome da nova turma" maxlength="80" class="inp" style="max-width:360px"><button class="primary">Criar turma</button></form><div id="turmas"></div>`;
-  if (['admin', 'root'].includes(u.papel)) html += `<h2>Usuários</h2><div id="usuarios" class="scroll"></div>`;
-  html += `<h2>Segurança e privacidade (LGPD)</h2>
-    <form id="f-senha" class="row"><input id="s-atual" type="password" placeholder="Senha atual" aria-label="Senha atual" autocomplete="current-password" class="inp" style="max-width:240px"><input id="s-nova" type="password" placeholder="Nova senha" aria-label="Nova senha" autocomplete="new-password" class="inp" style="max-width:240px"><button class="ghost">Trocar senha</button></form>
+  let html = `<h1 id="h-conta">${esc(u.nome)}</h1><p class="muted">${esc(PAPEL[u.papel])}${u.email ? ' · ' + esc(u.email) : ''}${u.usuario ? ' · usuário ' + esc(u.usuario) : ''} · ${prs.xp.toLocaleString('pt-BR')} XP no servidor</p>
+  <p id="conta-msg" role="status" class="conta-msg"></p>
+  <div><h2>Últimas práticas</h2>${prs.praticas.length ? `<table class="hist"><thead><tr><th>Peça</th><th>Compassos</th><th class="r">Precisão</th><th class="r">Estrelas</th></tr></thead><tbody>${prs.praticas.slice(0, 10).map(p => `<tr><td data-l="Peça">${esc(p.titulo)}</td><td data-l="Compassos">${esc(p.compassos)}</td><td class="r" data-l="Precisão">${Math.round(p.precisao * 100)}%</td><td class="r" data-l="Estrelas">${'★'.repeat(p.estrelas)}${'☆'.repeat(3 - p.estrelas)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma prática registrada ainda.</p>'}</div>`;
+  if (prof) html += `<h2>Turmas</h2><form id="f-turma" class="row"><label class="sr-only" for="t-nome">Nome da nova turma</label><input id="t-nome" placeholder="Nome da nova turma" maxlength="80" class="inp" style="max-width:360px"><button class="primary">Criar turma</button></form><div id="turmas"></div>`;
+  if (admin) html += `<h2>Usuários e credenciais</h2>
+    <form id="f-busca" class="row adm-bar" role="search">
+      <label class="sr-only" for="ub-q">Buscar usuário</label><input id="ub-q" type="search" class="inp" placeholder="Buscar por nome, e-mail ou usuário" style="max-width:300px">
+      <label class="sr-only" for="ub-papel">Papel</label><select id="ub-papel" class="inp" style="max-width:170px"><option value="">Todos os papéis</option>${['aluno', 'professor', 'admin', 'root'].map(p => `<option value="${p}">${PAPEL[p]}</option>`).join('')}</select>
+      <label class="sr-only" for="ub-sit">Situação</label><select id="ub-sit" class="inp" style="max-width:200px"><option value="">Todas as situações</option><option value="ativo">Ativos</option><option value="inativo">Desativados</option><option value="pendente">Convite pendente</option><option value="bloqueado">Bloqueados</option></select>
+      <button type="button" class="primary" id="btn-novo-u">Novo usuário</button>
+    </form>
+    <div id="usuarios" class="scroll"></div>
+    <details id="aud"><summary>Auditoria recente</summary><div id="aud-lista"><p class="muted">Carregando…</p></div></details>`;
+  html += `<h2>Meus dados</h2>
+    <form id="f-perfil" class="form-grid conta-form">
+      <label>Nome<input id="p-nome" class="inp" maxlength="80" autocomplete="name" value="${esc(u.nome)}"></label>
+      <label>E-mail<input id="p-email" type="email" class="inp" maxlength="254" autocomplete="email" value="${esc(u.email || '')}"></label>
+      <label id="p-senha-l" hidden>Sua senha (para trocar o e-mail)<input id="p-senha" type="password" class="inp" autocomplete="current-password"></label>
+      <div><button class="ghost">Salvar dados</button></div>
+    </form>
+    <h2>Senha</h2>
+    <form id="f-senha" class="form-grid conta-form">
+      <label>Senha atual<input id="s-atual" type="password" autocomplete="current-password" class="inp" required></label>
+      <label>Nova senha<input id="s-nova" type="password" autocomplete="new-password" class="inp" required aria-describedby="s-regra"></label>
+      <label>Repita a nova senha<input id="s-nova2" type="password" autocomplete="new-password" class="inp" required></label>
+      <p class="muted" id="s-regra">${esc(regraSenha(u.senha_minima || 8))} Ao trocar, as suas outras sessões são encerradas.</p>
+      <div><button class="ghost">Trocar senha</button></div>
+    </form>
+    <h2>Sessões ativas</h2>
+    <p class="muted">Aparelhos e navegadores conectados à sua conta. Encerre os que você não reconhece e troque a senha.</p>
+    <div id="sessoes"></div>
+    <h2>Privacidade (LGPD)</h2>
     <div class="row" style="margin-top:10px"><button class="ghost" id="btn-export">Baixar meus dados (JSON)</button>${u.papel !== 'root' ? '<input id="del-senha" type="password" placeholder="Senha para excluir a conta" aria-label="Senha para excluir a conta" class="inp" style="max-width:260px"><button class="ghost danger" id="btn-del">Excluir minha conta</button>' : ''}</div>
-    <p class="muted">Você pode pedir a qualquer momento seus dados, a correção ou a exclusão. <a href="${BASE()}privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</p><p id="conta-msg" role="status"></p>`;
+    <p class="muted">Você pode pedir a qualquer momento seus dados, a correção ou a exclusão. <a href="${BASE()}privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</p>`;
   el.innerHTML = html;
-  const msg = t => { el.querySelector('#conta-msg').textContent = t; };
+  const msg = (t, tom) => { const m = el.querySelector('#conta-msg'); m.textContent = t; m.dataset.tom = tom || ''; m.scrollIntoView?.({ block: 'nearest' }); };
   el.onclick = async e => {
     const b = e.target.closest('button[data-acao]'); if (!b) return;
     const id = b.dataset.id;
     try {
-      if (b.dataset.acao === 'progresso') { const r = await api('GET', `api/turmas/${id}/progresso`); b.closest('.turma').querySelector('.prog').innerHTML = `<table class="hist"><thead><tr><th>Aluno</th><th class="r">Sessões</th><th class="r">Precisão média</th><th class="r">XP</th><th>Última</th></tr></thead><tbody>${r.alunos.map(a => `<tr><td>${esc(a.nome)}</td><td class="r">${a.sessoes}</td><td class="r">${a.precisao_media ?? '–'}%</td><td class="r">${a.xp}</td><td>${a.ultima ? new Date(a.ultima).toLocaleDateString('pt-BR') : '–'}</td></tr>`).join('')}</tbody></table>`; }
-      if (b.dataset.acao === 'atribuir') { if (!srv.pid) { msg('Escolha antes uma das suas músicas na Biblioteca (▶ ou Praticar).'); return; } await api('POST', `api/turmas/${id}/partituras`, { partitura_id: srv.pid }); msg(`«${app.getState().score?.title || 'Música'}» atribuída à turma.`); renderTurmas(); }
-    } catch (ex) { msg(ex.message); }
+      if (b.dataset.acao === 'progresso') { const r = await api('GET', `api/turmas/${id}/progresso`); b.closest('.turma').querySelector('.prog').innerHTML = `<table class="hist"><thead><tr><th>Aluno</th><th class="r">Sessões</th><th class="r">Precisão média</th><th class="r">XP</th><th>Última</th></tr></thead><tbody>${r.alunos.map(a => `<tr><td data-l="Aluno">${esc(a.nome)}</td><td class="r" data-l="Sessões">${a.sessoes}</td><td class="r" data-l="Precisão">${a.precisao_media ?? '–'}%</td><td class="r" data-l="XP">${a.xp}</td><td data-l="Última">${a.ultima ? new Date(a.ultima).toLocaleDateString('pt-BR') : '–'}</td></tr>`).join('')}</tbody></table>`; }
+      if (b.dataset.acao === 'atribuir') { if (!srv.pid) { msg('Escolha antes uma das suas músicas na Biblioteca (▶ ou Praticar).'); return; } await api('POST', `api/turmas/${id}/partituras`, { partitura_id: srv.pid }); msg(`«${app.getState().score?.title || 'Música'}» atribuída à turma.`, 'good'); renderTurmas(); }
+      if (b.dataset.acao === 'sessao-fim') { const r = await api('DELETE', `api/eu/sessoes/${id}`); if (r.atual) return location.reload(); msg('Sessão encerrada.', 'good'); renderSessoes(); }
+      if (b.dataset.acao === 'sessoes-outras') { const r = await api('POST', 'api/eu/sessoes/encerrar-outras'); msg(`${plural(r.encerradas, 'sessão encerrada', 'sessões encerradas')}.`, 'good'); renderSessoes(); }
+      if (b.dataset.acao === 'gerir') gerirUsuario(+id);
+    } catch (ex) { msg(ex.message, 'bad'); }
   };
+
   async function renderTurmas() {
     const box = el.querySelector('#turmas'); if (!box) return;
     const { turmas } = await api('GET', 'api/turmas');
     box.innerHTML = turmas.length ? turmas.map(t => `<div class="turma"><b>${esc(t.nome)}</b> <span class="muted">${t.alunos.length} aluno(s) · ${t.partituras.map(p => esc(p.titulo)).join(', ') || 'sem partituras'}</span>
-      <form class="row add-aluno" data-id="${t.id}"><input type="email" placeholder="E-mail do aluno" aria-label="E-mail do aluno" class="inp" style="max-width:280px" required><button class="ghost">Adicionar aluno</button><button type="button" class="ghost" data-acao="atribuir" data-id="${t.id}">Atribuir a música atual${srv.pid ? ` («${esc(app.getState().score?.title || '')}»)` : ''}</button><button type="button" class="ghost" data-acao="progresso" data-id="${t.id}">Ver progresso</button></form><div class="prog"></div></div>`).join('') : '<p class="muted">Nenhuma turma ainda.</p>';
-    box.querySelectorAll('.add-aluno').forEach(f => f.addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', `api/turmas/${f.dataset.id}/alunos`, { email: f.querySelector('input').value.trim() }); renderTurmas(); } catch (ex) { msg(ex.message); } }));
+      <form class="row add-aluno" data-id="${t.id}"><input placeholder="E-mail ou usuário do aluno" aria-label="E-mail ou usuário do aluno" class="inp" style="max-width:280px" required><button class="ghost">Adicionar aluno</button><button type="button" class="ghost" data-acao="atribuir" data-id="${t.id}">Atribuir a música atual${srv.pid ? ` («${esc(app.getState().score?.title || '')}»)` : ''}</button><button type="button" class="ghost" data-acao="progresso" data-id="${t.id}">Ver progresso</button></form><div class="prog"></div></div>`).join('') : '<p class="muted">Nenhuma turma ainda.</p>';
+    box.querySelectorAll('.add-aluno').forEach(f => f.addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', `api/turmas/${f.dataset.id}/alunos`, { login: f.querySelector('input').value.trim() }); renderTurmas(); } catch (ex) { msg(ex.message, 'bad'); } }));
   }
+
+  async function renderSessoes() {
+    const box = el.querySelector('#sessoes');
+    const { sessoes } = await api('GET', 'api/eu/sessoes');
+    box.innerHTML = `<table class="hist"><thead><tr><th>Aparelho</th><th>IP</th><th>Entrou</th><th>Último uso</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${sessoes.map(s => `<tr><td data-l="Aparelho">${esc(aparelho(s.agente))}${s.atual ? ' <span class="st st-ok">esta sessão</span>' : ''}</td><td data-l="IP">${esc(s.ip || '–')}</td><td data-l="Entrou">${esc(quando(s.criado_em))}</td><td data-l="Último uso">${esc(quando(s.ultimo_uso))}</td><td class="r"><button class="ghost sm" data-acao="sessao-fim" data-id="${s.id}">${s.atual ? 'Sair daqui' : 'Encerrar'}</button></td></tr>`).join('')}</tbody></table>
+      ${sessoes.length > 1 ? '<div class="row" style="margin-top:8px"><button class="ghost" data-acao="sessoes-outras">Encerrar todas as outras</button></div>' : ''}`;
+  }
+
+  // ----- administração de usuários -----
+  const situacao = x => [
+    !x.ativo ? '<span class="st st-off">Desativado</span>' : '',
+    x.pendente ? '<span class="st st-warn">Convite pendente</span>' : '',
+    x.bloqueado ? '<span class="st st-bad">Bloqueado</span>' : '',
+    x.trocar_senha ? '<span class="st st-warn">Troca de senha exigida</span>' : '',
+    x.ativo && !x.pendente && !x.bloqueado && !x.trocar_senha ? '<span class="st st-ok">Ativo</span>' : ''
+  ].join(' ');
+  const gerivel = x => x.id !== u.id && x.papel !== 'root' && (x.papel !== 'admin' || u.papel === 'root');
   async function renderUsuarios() {
     const box = el.querySelector('#usuarios'); if (!box) return;
-    const { usuarios } = await api('GET', 'api/admin/usuarios');
-    box.innerHTML = `<table class="hist"><thead><tr><th>Nome</th><th>E-mail / usuário</th><th>Papel</th><th>Ativo</th></tr></thead><tbody>${usuarios.map(x => `<tr><td>${esc(x.nome)}</td><td>${esc(x.email || x.usuario)}</td><td>${x.papel === 'root' ? 'Root' : `<select data-uid="${x.id}" class="papel">${['aluno', 'professor', 'admin'].map(p => `<option value="${p}"${p === x.papel ? ' selected' : ''}${p === 'admin' && u.papel !== 'root' ? ' disabled' : ''}>${PAPEL[p]}</option>`).join('')}</select>`}</td><td>${x.papel === 'root' ? '–' : `<input type="checkbox" data-uid="${x.id}" class="ativo"${x.ativo ? ' checked' : ''} aria-label="Ativo">`}</td></tr>`).join('')}</tbody></table>`;
-    box.querySelectorAll('.papel').forEach(s => s.addEventListener('change', async () => { try { await api('PATCH', `api/admin/usuarios/${s.dataset.uid}`, { papel: s.value }); msg('Papel atualizado.'); } catch (ex) { msg(ex.message); renderUsuarios(); } }));
-    box.querySelectorAll('.ativo').forEach(c => c.addEventListener('change', async () => { try { await api('PATCH', `api/admin/usuarios/${c.dataset.uid}`, { ativo: c.checked }); } catch (ex) { msg(ex.message); renderUsuarios(); } }));
+    const qs = new URLSearchParams();
+    const q = el.querySelector('#ub-q').value.trim(), papel = el.querySelector('#ub-papel').value, sit = el.querySelector('#ub-sit').value;
+    if (q) qs.set('q', q); if (papel) qs.set('papel', papel); if (sit) qs.set('situacao', sit);
+    const { usuarios } = await api('GET', 'api/admin/usuarios' + (qs.toString() ? '?' + qs : ''));
+    box.innerHTML = usuarios.length ? `<p class="muted">${plural(usuarios.length, 'usuário', 'usuários')}</p><table class="hist"><thead><tr><th>Nome</th><th>Login</th><th>Papel</th><th>Situação</th><th>Último acesso</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${usuarios.map(x => `<tr>
+      <td data-l="Nome">${esc(x.nome)}</td><td data-l="Login">${esc(x.email || '')}${x.email && x.usuario ? '<br>' : ''}${x.usuario ? `<span class="muted">${esc(x.usuario)}</span>` : ''}</td>
+      <td data-l="Papel">${esc(PAPEL[x.papel])}</td><td data-l="Situação">${situacao(x)}</td><td data-l="Último acesso">${esc(quando(x.ultimo_login))}${x.sessoes ? ` <span class="muted">· ${plural(x.sessoes, 'sessão', 'sessões')}</span>` : ''}</td>
+      <td class="r">${gerivel(x) ? `<button class="ghost sm" data-acao="gerir" data-id="${x.id}" aria-label="Gerenciar ${esc(x.nome)}">Gerenciar</button>` : `<button class="ghost sm" data-acao="gerir" data-id="${x.id}" aria-label="Ver ${esc(x.nome)}">Ver</button>`}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum usuário encontrado.</p>';
   }
-  el.querySelector('#f-turma')?.addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', 'api/turmas', { nome: el.querySelector('#t-nome').value }); el.querySelector('#t-nome').value = ''; renderTurmas(); } catch (ex) { msg(ex.message); } });
-  el.querySelector('#f-senha').addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', 'api/auth/senha', { atual: el.querySelector('#s-atual').value, nova: el.querySelector('#s-nova').value }); msg('Senha trocada.'); srv.user.trocar_senha = false; } catch (ex) { msg(ex.message); } });
+  async function renderAuditoria() {
+    const box = el.querySelector('#aud-lista'); if (!box) return;
+    const { registros } = await api('GET', 'api/admin/auditoria?limite=100');
+    box.innerHTML = `<table class="hist"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Detalhe</th><th>IP</th></tr></thead><tbody>${registros.map(r => `<tr><td data-l="Quando">${esc(quando(r.quando))}</td><td data-l="Quem">${esc(r.usuario_nome || (r.usuario_id ? '#' + r.usuario_id : '–'))}</td><td data-l="Ação">${esc(ACOES[r.acao] || r.acao)}</td><td data-l="Detalhe">${esc(r.detalhe || '')}</td><td data-l="IP">${esc(r.ip || '')}</td></tr>`).join('')}</tbody></table>`;
+  }
+  function novoUsuario() {
+    const m = modal(`<h2>Novo usuário</h2>
+      <p class="muted">A pessoa recebe um link de convite para criar a própria senha e aceitar a política de privacidade. Para crianças sem e-mail, use só o nome de usuário.</p>
+      <form class="form-grid">
+        <label>Nome<input name="nome" class="inp" maxlength="80" required autofocus></label>
+        <label>E-mail <span class="muted">(opcional se houver usuário)</span><input name="email" type="email" class="inp" maxlength="254"></label>
+        <label>Usuário <span class="muted">(opcional se houver e-mail; 3–32 letras minúsculas, números, . _ -)</span><input name="usuario" class="inp" maxlength="32" pattern="[a-z0-9][a-z0-9._\\-]{2,31}" autocapitalize="none" spellcheck="false"></label>
+        <label>Papel<select name="papel" class="inp">${['aluno', 'professor', ...(u.papel === 'root' ? ['admin'] : [])].map(p => `<option value="${p}">${PAPEL[p]}</option>`).join('')}</select></label>
+        <p class="erro" role="alert"></p>
+        <div class="acts"><button type="button" class="ghost" data-x="0">Cancelar</button><button class="primary">Criar e gerar convite</button></div>
+      </form>`);
+    m.box.querySelector('[data-x="0"]').addEventListener('click', () => m.close());
+    m.box.querySelector('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = new FormData(e.currentTarget);
+      try {
+        const r = await api('POST', 'api/admin/usuarios', { nome: f.get('nome'), email: f.get('email'), usuario: f.get('usuario'), papel: f.get('papel') });
+        m.close(); renderUsuarios(); mostrarLink(r.link, r.usuario.nome);
+      } catch (ex) { m.box.querySelector('.erro').textContent = ex.message; }
+    });
+  }
+  async function gerirUsuario(id) {
+    let d;
+    try { d = await api('GET', `api/admin/usuarios/${id}`); } catch (ex) { msg(ex.message, 'bad'); return; }
+    const x = d.usuario, pode = gerivel(x);
+    const dis = pode ? '' : ' disabled';
+    const m = modal(`<h2>${esc(x.nome)}</h2>
+      <p>${situacao(x)} <span class="muted">· criado em ${esc(quando(x.criado_em))} · último acesso ${esc(quando(x.ultimo_login))}${x.senha_trocada_em ? ` · senha definida em ${esc(quando(x.senha_trocada_em))}` : ''}</span></p>
+      ${pode ? '' : `<p class="muted">${x.id === u.id ? 'Esta é a sua conta: altere seus dados nas seções abaixo de Conta.' : 'Somente leitura: você não tem permissão para alterar esta conta.'}</p>`}
+      <div class="adm-cols">
+        <form class="form-grid" id="g-dados">
+          <h3>Dados e acesso</h3>
+          <label>Nome<input name="nome" class="inp" maxlength="80" value="${esc(x.nome)}"${dis}></label>
+          <label>E-mail<input name="email" type="email" class="inp" maxlength="254" value="${esc(x.email || '')}"${dis}></label>
+          <label>Usuário<input name="usuario" class="inp" maxlength="32" value="${esc(x.usuario || '')}" autocapitalize="none" spellcheck="false"${dis}></label>
+          <label>Papel<select name="papel" class="inp"${dis}>${(x.papel === 'root' ? ['root'] : ['aluno', 'professor', 'admin']).map(p => `<option value="${p}"${p === x.papel ? ' selected' : ''}${p === 'admin' && u.papel !== 'root' ? ' disabled' : ''}>${PAPEL[p]}</option>`).join('')}</select></label>
+          <label class="chk"><input type="checkbox" name="ativo"${x.ativo ? ' checked' : ''}${dis}> Conta ativa (desativar encerra as sessões)</label>
+          <label class="chk"><input type="checkbox" name="trocar_senha"${x.trocar_senha ? ' checked' : ''}${dis}> Exigir troca de senha no próximo acesso</label>
+          ${pode ? '<div><button class="primary">Salvar</button></div>' : ''}
+        </form>
+        <div class="form-grid">
+          <h3>Credenciais</h3>
+          ${pode ? `<div class="row"><button class="ghost" data-g="link">${x.pendente ? 'Gerar novo convite' : 'Gerar link de nova senha'}</button>
+            ${d.links.length ? '<button class="ghost" data-g="revogar">Revogar link pendente</button>' : ''}
+            ${d.sessoes.length ? `<button class="ghost" data-g="sessoes">Encerrar ${plural(d.sessoes.length, 'sessão', 'sessões')}</button>` : ''}
+            ${x.bloqueado ? '<button class="ghost" data-g="desbloquear">Desbloquear</button>' : ''}</div>` : ''}
+          <p class="muted">${d.links.length ? d.links.map(l => `Link de ${l.tipo === 'convite' ? 'convite' : 'nova senha'} pendente até ${esc(quando(l.expira))}.`).join(' ') : 'Nenhum link pendente.'}${x.bloqueado ? ` Bloqueada até ${esc(quando(x.bloqueado_ate))} por excesso de senhas erradas.` : ''}</p>
+          ${d.turmas.length ? `<p class="muted">Turmas: ${d.turmas.map(t => esc(t.nome)).join(', ')}</p>` : ''}
+          <h3>Sessões ativas</h3>
+          ${d.sessoes.length ? `<ul class="lista">${d.sessoes.map(s => `<li>${esc(aparelho(s.agente))} <span class="muted">· ${esc(s.ip || '')} · último uso ${esc(quando(s.ultimo_uso))}</span></li>`).join('')}</ul>` : '<p class="muted">Nenhuma.</p>'}
+          ${pode ? `<details><summary class="danger">Excluir conta</summary><form id="g-excluir" class="form-grid"><p class="muted">Apaga definitivamente músicas, arquivos, playlists, práticas e vínculos (LGPD). Não dá para desfazer.</p><label>Sua senha, para confirmar<input name="senha" type="password" class="inp" autocomplete="current-password" required></label><div><button class="ghost danger">Excluir ${esc(x.nome)}</button></div></form></details>` : ''}
+        </div>
+      </div>
+      <details><summary>Eventos recentes</summary><table class="hist"><tbody>${d.eventos.map(ev => `<tr><td data-l="Quando">${esc(quando(ev.quando))}</td><td data-l="Ação">${esc(ACOES[ev.acao] || ev.acao)}</td><td data-l="Detalhe">${esc(ev.detalhe || '')}</td><td data-l="IP">${esc(ev.ip || '')}</td></tr>`).join('') || '<tr><td class="muted">Nenhum.</td></tr>'}</tbody></table></details>
+      <p class="erro" role="alert"></p>
+      <div class="acts"><button class="ghost" data-g="fechar">Fechar</button></div>`, { larga: true });
+    const err = t => { m.box.querySelector('.erro').textContent = t; };
+    const reabrir = () => { m.close(); renderUsuarios(); gerirUsuario(id); };
+    m.box.querySelector('#g-dados').addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = e.currentTarget;
+      try {
+        await api('PATCH', `api/admin/usuarios/${id}`, { nome: f.nome.value, email: f.email.value, usuario: f.usuario.value, papel: f.papel.value, ativo: f.ativo.checked, trocar_senha: f.trocar_senha.checked });
+        msg(`Dados de ${f.nome.value} salvos.`, 'good'); reabrir();
+      } catch (ex) { err(ex.message); }
+    });
+    m.box.querySelector('#g-excluir')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      try { await api('POST', `api/admin/usuarios/${id}/excluir`, { senha: e.currentTarget.senha.value }); m.close(); msg(`Conta de ${x.nome} excluída.`, 'good'); renderUsuarios(); } catch (ex) { err(ex.message); }
+    });
+    m.box.addEventListener('click', async e => {
+      const b = e.target.closest('[data-g]'); if (!b) return;
+      try {
+        if (b.dataset.g === 'fechar') return m.close();
+        if (b.dataset.g === 'link') { const r = await api('POST', `api/admin/usuarios/${id}/link`, { encerrar_sessoes: true }); m.close(); renderUsuarios(); mostrarLink(r.link, x.nome); if (r.sessoes_encerradas) msg(`${x.nome}: ${plural(r.sessoes_encerradas, 'sessão encerrada', 'sessões encerradas')}.`); return; }
+        if (b.dataset.g === 'revogar') { await api('DELETE', `api/admin/usuarios/${id}/link`); msg('Link revogado.', 'good'); }
+        if (b.dataset.g === 'sessoes') { const r = await api('DELETE', `api/admin/usuarios/${id}/sessoes`); msg(`${plural(r.encerradas, 'sessão encerrada', 'sessões encerradas')}.`, 'good'); }
+        if (b.dataset.g === 'desbloquear') { await api('POST', `api/admin/usuarios/${id}/desbloquear`); msg(`${x.nome} desbloqueado.`, 'good'); }
+        reabrir();
+      } catch (ex) { err(ex.message); }
+    });
+  }
+
+  el.querySelector('#f-turma')?.addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', 'api/turmas', { nome: el.querySelector('#t-nome').value }); el.querySelector('#t-nome').value = ''; renderTurmas(); } catch (ex) { msg(ex.message, 'bad'); } });
+  if (admin) {
+    let tmr;
+    el.querySelector('#f-busca').addEventListener('submit', e => { e.preventDefault(); renderUsuarios(); });
+    el.querySelector('#ub-q').addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(() => renderUsuarios().catch(ex => msg(ex.message, 'bad')), 250); });
+    el.querySelectorAll('#ub-papel, #ub-sit').forEach(s => s.addEventListener('change', () => renderUsuarios().catch(ex => msg(ex.message, 'bad'))));
+    el.querySelector('#btn-novo-u').addEventListener('click', novoUsuario);
+    el.querySelector('#aud').addEventListener('toggle', e => { if (e.currentTarget.open) renderAuditoria().catch(ex => msg(ex.message, 'bad')); });
+  }
+  const pEmail = el.querySelector('#p-email');
+  pEmail.addEventListener('input', () => { el.querySelector('#p-senha-l').hidden = pEmail.value.trim().toLowerCase() === (u.email || ''); });
+  el.querySelector('#f-perfil').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const r = await api('PATCH', 'api/eu/perfil', { nome: el.querySelector('#p-nome').value, email: pEmail.value, senha: el.querySelector('#p-senha').value });
+      Object.assign(srv.user, r.usuario);
+      chip.querySelector('.uc-nome').textContent = `${r.usuario.nome} · ${PAPEL[r.usuario.papel] || r.usuario.papel}`;
+      el.querySelector('#h-conta').textContent = r.usuario.nome;
+      el.querySelector('#p-senha').value = ''; el.querySelector('#p-senha-l').hidden = true;
+      msg('Dados salvos.', 'good');
+    } catch (ex) { msg(ex.message, 'bad'); }
+  });
+  el.querySelector('#f-senha').addEventListener('submit', async e => {
+    e.preventDefault();
+    const nova = el.querySelector('#s-nova').value;
+    if (nova !== el.querySelector('#s-nova2').value) { msg('As duas senhas novas não são iguais.', 'bad'); return; }
+    try {
+      const r = await api('POST', 'api/auth/senha', { atual: el.querySelector('#s-atual').value, nova });
+      e.target.reset(); srv.user.trocar_senha = false;
+      msg(`Senha trocada.${r.sessoes_encerradas ? ` ${plural(r.sessoes_encerradas, 'outra sessão encerrada', 'outras sessões encerradas')}.` : ''}`, 'good');
+      renderSessoes();
+    } catch (ex) { msg(ex.message, 'bad'); }
+  });
   el.querySelector('#btn-export').addEventListener('click', async () => {
     const r = await fetch(BASE() + 'api/eu/exportar', { credentials: 'same-origin' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = 'tocata-meus-dados.json'; document.body.appendChild(a); a.click(); a.remove();
   });
   el.querySelector('#btn-del')?.addEventListener('click', async () => {
-    try { await api('POST', 'api/eu/excluir', { senha: el.querySelector('#del-senha').value }); location.reload(); } catch (ex) { msg(ex.message); }
+    try { await api('POST', 'api/eu/excluir', { senha: el.querySelector('#del-senha').value }); location.reload(); } catch (ex) { msg(ex.message, 'bad'); }
   });
-  renderTurmas(); renderUsuarios();
+  const falha = ex => msg(ex.message, 'bad');
+  renderTurmas().catch(falha); renderUsuarios().catch(falha); renderSessoes().catch(falha);
 }
+
 function injectStyles() {
   const s = document.createElement('style');
   s.textContent = `#auth{position:fixed;inset:0;z-index:45;background:radial-gradient(circle at 30% 20%,#2a2050,#100c20);display:grid;place-items:center;padding:16px;overflow:auto}
 .auth-card{width:min(100%,420px);background:#1b1534;border:1px solid #3b3360;border-radius:18px;padding:28px;color:#eeeaf7;display:grid;gap:12px}
-.auth-card h1{font-size:40px}.auth-card p{margin:0;color:#b9afd6}
+.auth-card h1{font-size:40px}.auth-card p{margin:0;color:#b9afd6}.auth-card b{color:#eeeaf7}
 .auth-tabs{display:flex;gap:6px}.auth-tabs button{flex:1;min-height:42px;border-radius:10px;border:1px solid #3b3360;background:none;color:#b9afd6;font-weight:600}
 .auth-tabs button[aria-selected=true]{background:#f6b21b;color:#17122b;border-color:#f6b21b}
 #f-auth{display:grid;gap:10px}#f-auth label{display:grid;gap:4px;font-size:14px;color:#b9afd6}
 #f-auth input:not([type=checkbox]){min-height:44px;border-radius:10px;border:1px solid #3b3360;background:#221b3f;color:#fff;padding:0 12px;font-size:16px}
+#f-auth input[readonly]{opacity:.75}
 #f-auth .consent{grid-template-columns:auto 1fr;align-items:start;gap:8px;font-size:13px}#f-auth .consent input{width:18px;height:18px;margin-top:3px}
-#f-auth a{color:#f6b21b}#auth:not(.criar) .only-criar{display:none}#a-erro{color:#ff8a95;min-height:1.2em;font-size:14px}
+#f-auth a{color:#f6b21b}#auth:not(.criar) .only-criar{display:none}#auth.criar .only-entrar{display:none}#a-erro{color:#ff8a95;min-height:1.2em;font-size:14px}
+.auth-hint{font-size:13px}.auth-link{background:none;border:0;color:#f6b21b;font-size:14px;text-decoration:underline;justify-self:center;min-height:40px}
 .auth-flags{display:flex;gap:4px;justify-content:center}
+.form-grid{display:grid;gap:10px}.form-grid label{display:grid;gap:4px;font-size:14px;font-weight:600}.form-grid label.chk{display:flex;gap:8px;align-items:center;font-weight:500;color:var(--ink)}
+.form-grid label.chk input{width:18px;height:18px}.form-grid h3{font-size:17px;margin-top:4px}
+.conta-form{max-width:460px}.conta-msg{min-height:1.3em;font-weight:600}.conta-msg[data-tom=good]{color:var(--good)}.conta-msg[data-tom=bad]{color:var(--bad)}
+.modal .erro{color:var(--bad);min-height:1.2em;margin:0;font-size:14px}
+.adm-bar{margin-bottom:10px}.adm-bar .inp{flex:1 1 160px}
+.modal.adm-modal{width:min(920px,100%)}.adm-cols{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}.adm-cols .form-grid{align-content:start}.adm-cols p,.adm-cols ul,.adm-cols .row{margin:0}@media(max-width:720px){.adm-cols{grid-template-columns:1fr}}
+.st{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:2px 9px;margin:1px 0;white-space:nowrap;border:1px solid currentColor}
+.st-ok{color:var(--good)}.st-bad{color:var(--bad)}.st-off{color:var(--muted)}.st-warn{background:var(--warn-bg);color:var(--warn-ink);border-color:transparent}
+.lista{margin:0;padding-left:18px;font-size:14px;display:grid;gap:4px}
+#aud{margin-top:14px}#aud summary,.modal details summary{cursor:pointer;font-weight:600;min-height:32px}
+.copy-inp{font-family:ui-monospace,monospace;font-size:13px}
 `;
   document.head.appendChild(s);
 }

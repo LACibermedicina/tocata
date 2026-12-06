@@ -7,6 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { lerPartitura, motoresOMR } = require('./lib/omr.js');
+const { validarSenha, novoToken, MINIMO } = require('./lib/senha.js');
 
 const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
 const env = k => process.env[k];
@@ -20,6 +21,9 @@ const AI_PER_HOUR = +(env('AI_PER_HOUR') || 30);
 const CONSENT_VERSION = '2026-12-01';
 const PUBLIC = path.join(__dirname, 'public');
 const SESSION_DAYS = 30;
+const FALHAS_MAX = 5, BLOQUEIO_MIN = 15;           // 5 senhas erradas seguidas bloqueiam a conta por 15 min
+const LINK_HORAS = { convite: 72, redefinicao: 24 }; // validade dos links de definir senha
+const USUARIO_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
@@ -47,6 +51,17 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
 {
   const cols = new Set(db.prepare('PRAGMA table_info(partituras)').all().map(c => c.name));
   for (const [c, def] of [['importacao_id', 'INTEGER'], ['paginas', 'TEXT'], ['resumo', 'TEXT'], ['revisar', 'INTEGER NOT NULL DEFAULT 0']]) if (!cols.has(c)) db.exec(`ALTER TABLE partituras ADD COLUMN ${c} ${def}`);
+}
+// migração v0.3: controle de credenciais (último acesso, bloqueio por tentativas, sessões com aparelho, links de convite/redefinição)
+{
+  const add = (tabela, lista) => { const cols = new Set(db.prepare(`PRAGMA table_info(${tabela})`).all().map(c => c.name)); for (const [c, def] of lista) if (!cols.has(c)) db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${c} ${def}`); };
+  add('usuarios', [['ultimo_login', 'TEXT'], ['senha_trocada_em', 'TEXT'], ['falhas_login', 'INTEGER NOT NULL DEFAULT 0'], ['bloqueado_ate', 'TEXT'], ['criado_por', 'INTEGER']]);
+  add('sessoes', [['ip', 'TEXT'], ['agente', 'TEXT'], ['ultimo_uso', 'TEXT']]);
+  db.exec(`CREATE TABLE IF NOT EXISTS credenciais_temp(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE,
+    tipo TEXT NOT NULL CHECK (tipo IN ('convite','redefinicao')), criado_por INTEGER, expira TEXT NOT NULL, usado_em TEXT, criado_em TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS ix_sessoes_u ON sessoes(usuario_id);
+  CREATE INDEX IF NOT EXISTS ix_cred_u ON credenciais_temp(usuario_id);
+  CREATE INDEX IF NOT EXISTS ix_aud_u ON auditoria(usuario_id, id);`);
 }
 // núcleo musical compartilhado com o navegador (ES module)
 const musica = import('./lib/music.mjs');
@@ -81,7 +96,8 @@ function auditar(uid, acao, detalhe, ip) { db.prepare('INSERT INTO auditoria(qua
   const pw = env('ROOT_PASSWORD');
   if (process.argv.includes('--reset-root')) {
     if (!pw || pw.length < 12) { console.error('Defina ROOT_PASSWORD (12+ caracteres).'); process.exit(1); }
-    db.prepare("UPDATE usuarios SET senha=?, trocar_senha=1, ativo=1 WHERE usuario='root'").run(hashSenha(pw));
+    db.prepare("UPDATE usuarios SET senha=?, trocar_senha=1, ativo=1, falhas_login=0, bloqueado_ate=NULL WHERE usuario='root'").run(hashSenha(pw));
+    db.prepare("DELETE FROM sessoes WHERE usuario_id=(SELECT id FROM usuarios WHERE usuario='root')").run();
     console.log('Senha do root redefinida.'); process.exit(0);
   }
   if (!root) {
@@ -127,22 +143,59 @@ function cookieSessao(token, maxAge) { return `${COOKIE}=${token}; Path=${BASE |
 function usuarioDe(req) {
   const tok = cookies(req)[COOKIE];
   if (!tok) return null;
-  const s = db.prepare('SELECT s.usuario_id, s.expira, u.* FROM sessoes s JOIN usuarios u ON u.id=s.usuario_id WHERE s.token_hash=?').get(sha(tok));
+  const s = db.prepare('SELECT s.usuario_id, s.expira, s.token_hash AS sessao_hash, s.ultimo_uso AS sessao_uso, u.* FROM sessoes s JOIN usuarios u ON u.id=s.usuario_id WHERE s.token_hash=?').get(sha(tok));
   if (!s || s.expira < agora() || !s.ativo) return null;
+  // "último uso" da sessão, gravado no máximo a cada 5 min (lista de sessões ativas)
+  if (!s.sessao_uso || Date.now() - Date.parse(s.sessao_uso) > 300e3) db.prepare('UPDATE sessoes SET ultimo_uso=? WHERE token_hash=?').run(agora(), s.sessao_hash);
   return s;
 }
-const publico = u => u && ({ id: u.id, usuario: u.usuario, email: u.email, nome: u.nome, papel: u.papel, trocar_senha: !!u.trocar_senha });
+const publico = u => u && ({ id: u.id, usuario: u.usuario, email: u.email, nome: u.nome, papel: u.papel, trocar_senha: !!u.trocar_senha, senha_minima: MINIMO[u.papel] || 8 });
+const sessaoId = hash => String(hash).slice(0, 16); // identificador público da sessão (prefixo do hash, não o token)
+const pendente = u => !String(u.senha).startsWith('scrypt$'); // convite ainda não aceito: sem senha definida
+const bloqueado = u => !!u.bloqueado_ate && u.bloqueado_ate > agora();
+const ctxSenha = u => ({ papel: u.papel, nome: u.nome, email: u.email || '', usuario: u.usuario || '' });
 const PODE = { root: 4, admin: 3, professor: 2, aluno: 1 };
 const exige = (u, papel) => u && PODE[u.papel] >= PODE[papel];
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/;
 const limpa = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
-function iniciarSessao(res, u, ip) {
+function iniciarSessao(req, u, ip, acao = 'login') {
   const tok = crypto.randomBytes(32).toString('base64url');
   const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
-  db.prepare('INSERT INTO sessoes(token_hash,usuario_id,expira,criado_em) VALUES(?,?,?,?)').run(sha(tok), u.id, exp, agora());
+  db.prepare('INSERT INTO sessoes(token_hash,usuario_id,expira,criado_em,ip,agente,ultimo_uso) VALUES(?,?,?,?,?,?,?)').run(sha(tok), u.id, exp, agora(), ip || null, limpa(req.headers['user-agent'], 200) || null, agora());
   db.prepare('DELETE FROM sessoes WHERE expira < ?').run(agora());
-  auditar(u.id, 'login', null, ip);
+  db.prepare('UPDATE usuarios SET ultimo_login=?, falhas_login=0, bloqueado_ate=NULL WHERE id=?').run(agora(), u.id);
+  auditar(u.id, acao, null, ip);
   return cookieSessao(tok, SESSION_DAYS * 86400);
+}
+// encerra as sessões do usuário; "manter" preserva a sessão atual (hash do token)
+function encerrarSessoes(uid, manter) {
+  return Number((manter ? db.prepare('DELETE FROM sessoes WHERE usuario_id=? AND token_hash<>?').run(uid, manter) : db.prepare('DELETE FROM sessoes WHERE usuario_id=?').run(uid)).changes);
+}
+function sessoesDe(uid, atual) {
+  return db.prepare('SELECT token_hash,criado_em,ultimo_uso,expira,ip,agente FROM sessoes WHERE usuario_id=? AND expira>? ORDER BY COALESCE(ultimo_uso,criado_em) DESC').all(uid, agora())
+    .map(s => ({ id: sessaoId(s.token_hash), criado_em: s.criado_em, ultimo_uso: s.ultimo_uso || s.criado_em, expira: s.expira, ip: s.ip, agente: s.agente, atual: s.token_hash === atual }));
+}
+// links de uso único para definir a senha (convite de conta nova ou redefinição); só o hash fica no banco
+function emitirLink(uid, tipo, porId) {
+  db.prepare('DELETE FROM credenciais_temp WHERE usuario_id=? AND usado_em IS NULL').run(uid);
+  const token = novoToken();
+  const expira = new Date(Date.now() + LINK_HORAS[tipo] * 3600e3).toISOString();
+  db.prepare('INSERT INTO credenciais_temp(usuario_id,token_hash,tipo,criado_por,expira,criado_em) VALUES(?,?,?,?,?,?)').run(uid, sha(token), tipo, porId ?? null, expira, agora());
+  return { token, tipo, expira, caminho: `${BASE}/#definir-senha=${token}` };
+}
+function linkValido(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{30,60}$/.test(token)) return null;
+  const c = db.prepare('SELECT c.id AS cred_id, c.tipo, c.expira, c.usado_em, u.* FROM credenciais_temp c JOIN usuarios u ON u.id=c.usuario_id WHERE c.token_hash=?').get(sha(token));
+  if (!c || c.usado_em || c.expira < agora() || !c.ativo) return null;
+  return c;
+}
+const precisaConsentimento = u => !u.consentimento_em || u.consentimento_versao !== CONSENT_VERSION;
+// exclusão completa da conta (LGPD art. 18, VI): arquivos, músicas, playlists, práticas, vínculos, sessões; o IP some da auditoria
+function excluirConta(uid) {
+  for (const imp of db.prepare('SELECT id,tipo FROM importacoes WHERE dono_id=?').all(uid)) { const i = fila.indexOf(imp.id); if (i >= 0) fila.splice(i, 1); fs.rmSync(arquivoDe(imp), { force: true }); }
+  for (const pt of db.prepare('SELECT id FROM partituras WHERE dono_id=?').all(uid)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
+  db.prepare('DELETE FROM usuarios WHERE id=?').run(uid); // cascata: sessões, links, partituras, práticas, playlists, importações, turmas, vínculos
+  db.prepare('UPDATE auditoria SET ip=NULL WHERE usuario_id=?').run(uid);
 }
 function podeVerPartitura(u, p) {
   if (!p) return false;
@@ -150,9 +203,10 @@ function podeVerPartitura(u, p) {
   return !!db.prepare('SELECT 1 FROM turma_partituras tp JOIN turma_alunos ta ON ta.turma_id=tp.turma_id WHERE tp.partitura_id=? AND ta.aluno_id=?').get(p.id, u.id);
 }
 function dadosDoUsuario(uid) {
-  const u = db.prepare('SELECT id,usuario,email,nome,papel,ativo,consentimento_em,consentimento_versao,criado_em FROM usuarios WHERE id=?').get(uid);
+  const u = db.prepare('SELECT id,usuario,email,nome,papel,ativo,consentimento_em,consentimento_versao,criado_em,ultimo_login,senha_trocada_em FROM usuarios WHERE id=?').get(uid);
   return {
     gerado_em: agora(), usuario: u,
+    sessoes_ativas: sessoesDe(uid, null).map(({ atual, id, ...s }) => s),
     partituras: db.prepare('SELECT id,titulo,compositor,texto,origem,importacao_id,paginas,criado_em,atualizado_em FROM partituras WHERE dono_id=?').all(uid),
     praticas: db.prepare('SELECT id,partitura_id,titulo,instrumento,compassos,andamento,precisao,estrelas,pontos,xp,detalhes,criado_em FROM praticas WHERE usuario_id=?').all(uid),
     playlists: db.prepare('SELECT id,nome,criado_em,atualizado_em FROM playlists WHERE dono_id=?').all(uid).map(pl => ({ ...pl, itens: itensDe(pl.id) })),
@@ -200,20 +254,36 @@ rota('POST', '/api/auth/cadastro', async (req, res, { ip }) => {
   if (b.consentimento !== true) return erro(res, 400, 'É preciso aceitar a política de privacidade (LGPD).');
   if (nome.length < 2) return erro(res, 400, 'Informe seu nome.');
   if (!EMAIL_RE.test(email)) return erro(res, 400, 'E-mail inválido.');
-  if (senha.length < 8) return erro(res, 400, 'A senha precisa de pelo menos 8 caracteres.');
+  const fraca = validarSenha(senha, { papel: 'aluno', nome, email });
+  if (fraca) return erro(res, 400, fraca);
   if (db.prepare('SELECT 1 FROM usuarios WHERE email=?').get(email)) return erro(res, 409, 'Já existe uma conta com este e-mail.');
-  const r = db.prepare("INSERT INTO usuarios(email,nome,senha,papel,criado_em,consentimento_em,consentimento_versao) VALUES(?,?,?,'aluno',?,?,?)").run(email, nome, hashSenha(senha), agora(), agora(), CONSENT_VERSION);
+  const r = db.prepare("INSERT INTO usuarios(email,nome,senha,papel,criado_em,consentimento_em,consentimento_versao,senha_trocada_em) VALUES(?,?,?,'aluno',?,?,?,?)").run(email, nome, hashSenha(senha), agora(), agora(), CONSENT_VERSION, agora());
   const u = db.prepare('SELECT * FROM usuarios WHERE id=?').get(r.lastInsertRowid);
   auditar(u.id, 'cadastro', 'consentimento ' + CONSENT_VERSION, ip);
-  json(res, 201, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(res, u, ip) });
+  json(res, 201, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(req, u, ip) });
 });
 rota('POST', '/api/auth/login', async (req, res, { ip }) => {
   const b = await lerJSON(req);
   const login = limpa(b.login || b.email, 254).toLowerCase();
   if (!limitar('login:' + ip, 30, 900e3) || !limitar('login:' + login, 10, 900e3)) return erro(res, 429, 'Muitas tentativas. Aguarde 15 minutos.');
   const u = db.prepare('SELECT * FROM usuarios WHERE (lower(usuario)=? OR email=?) AND ativo=1').get(login, login);
-  if (!u || !conferirSenha(String(b.senha || ''), u.senha)) { auditar(u ? u.id : null, 'login_falhou', null, ip); return erro(res, 401, 'Usuário ou senha incorretos.'); }
-  json(res, 200, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(res, u, ip) });
+  if (u && bloqueado(u)) {
+    auditar(u.id, 'login_bloqueado', null, ip);
+    const min = Math.max(1, Math.ceil((Date.parse(u.bloqueado_ate) - Date.now()) / 60e3));
+    return erro(res, 429, `Conta bloqueada por excesso de tentativas. Tente de novo em ${min} min ou peça um link de redefinição ao administrador.`);
+  }
+  if (!u || !conferirSenha(String(b.senha || ''), u.senha)) {
+    if (u) {
+      const falhas = (u.falhas_login || 0) + 1;
+      if (falhas >= FALHAS_MAX) {
+        db.prepare('UPDATE usuarios SET falhas_login=0, bloqueado_ate=? WHERE id=?').run(new Date(Date.now() + BLOQUEIO_MIN * 60e3).toISOString(), u.id);
+        auditar(u.id, 'conta_bloqueada', `${falhas} tentativas`, ip);
+      } else db.prepare('UPDATE usuarios SET falhas_login=? WHERE id=?').run(falhas, u.id);
+    }
+    auditar(u ? u.id : null, 'login_falhou', null, ip);
+    return erro(res, 401, 'Usuário ou senha incorretos.');
+  }
+  json(res, 200, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(req, u, ip) });
 });
 rota('POST', '/api/auth/sair', (req, res, { u }) => {
   const tok = cookies(req)[COOKIE];
@@ -224,11 +294,43 @@ rota('POST', '/api/auth/sair', (req, res, { u }) => {
 rota('POST', '/api/auth/senha', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const b = await lerJSON(req);
-  if (!conferirSenha(String(b.atual || ''), u.senha)) return erro(res, 400, 'Senha atual incorreta.');
-  if (String(b.nova || '').length < (u.papel === 'root' ? 12 : 8)) return erro(res, 400, 'Nova senha curta demais.');
-  db.prepare('UPDATE usuarios SET senha=?, trocar_senha=0 WHERE id=?').run(hashSenha(String(b.nova)), u.id);
-  auditar(u.id, 'senha_trocada', null, ip);
-  json(res, 200, { ok: true });
+  if (!limitar('senha:' + u.id, 10, 900e3)) return erro(res, 429, 'Muitas tentativas. Aguarde 15 minutos.');
+  if (!conferirSenha(String(b.atual || ''), u.senha)) { auditar(u.id, 'senha_troca_falhou', null, ip); return erro(res, 400, 'Senha atual incorreta.'); }
+  const nova = String(b.nova || '');
+  const fraca = validarSenha(nova, ctxSenha(u));
+  if (fraca) return erro(res, 400, fraca);
+  if (conferirSenha(nova, u.senha)) return erro(res, 400, 'A nova senha precisa ser diferente da atual.');
+  db.prepare('UPDATE usuarios SET senha=?, trocar_senha=0, senha_trocada_em=? WHERE id=?').run(hashSenha(nova), agora(), u.id);
+  // quem tinha a senha antiga não continua conectado em outro aparelho
+  const encerradas = encerrarSessoes(u.id, u.sessao_hash);
+  db.prepare('DELETE FROM credenciais_temp WHERE usuario_id=? AND usado_em IS NULL').run(u.id);
+  auditar(u.id, 'senha_trocada', encerradas ? `outras sessões encerradas: ${encerradas}` : null, ip);
+  json(res, 200, { ok: true, sessoes_encerradas: encerradas });
+});
+// links de convite/redefinição: o token vai no corpo (nunca na URL do servidor, para não cair em logs de acesso)
+rota('POST', '/api/auth/link/consultar', async (req, res, { ip }) => {
+  if (!limitar('link:' + ip, 30, 900e3)) return erro(res, 429, 'Muitas tentativas. Aguarde 15 minutos.');
+  const c = linkValido((await lerJSON(req, 10e3)).token);
+  if (!c) return erro(res, 404, 'Link inválido, expirado ou já usado. Peça um novo ao administrador ou professor.');
+  json(res, 200, { tipo: c.tipo, nome: c.nome, login: c.email || c.usuario, papel: c.papel, expira: c.expira, precisa_consentimento: precisaConsentimento(c), senha_minima: MINIMO[c.papel] || 8, consentimento_versao: CONSENT_VERSION });
+});
+rota('POST', '/api/auth/link/usar', async (req, res, { ip }) => {
+  if (!limitar('link:' + ip, 30, 900e3)) return erro(res, 429, 'Muitas tentativas. Aguarde 15 minutos.');
+  const b = await lerJSON(req, 10e3);
+  const c = linkValido(b.token);
+  if (!c) return erro(res, 404, 'Link inválido, expirado ou já usado. Peça um novo ao administrador ou professor.');
+  const senha = String(b.senha || '');
+  const fraca = validarSenha(senha, ctxSenha(c));
+  if (fraca) return erro(res, 400, fraca);
+  const consentir = precisaConsentimento(c);
+  if (consentir && b.consentimento !== true) return erro(res, 400, 'É preciso aceitar a política de privacidade (LGPD).');
+  if (db.prepare('UPDATE credenciais_temp SET usado_em=? WHERE id=? AND usado_em IS NULL').run(agora(), c.cred_id).changes !== 1) return erro(res, 404, 'Link já usado.');
+  db.prepare('UPDATE usuarios SET senha=?, trocar_senha=0, senha_trocada_em=?, falhas_login=0, bloqueado_ate=NULL WHERE id=?').run(hashSenha(senha), agora(), c.id);
+  if (consentir) { db.prepare('UPDATE usuarios SET consentimento_em=?, consentimento_versao=? WHERE id=?').run(agora(), CONSENT_VERSION, c.id); auditar(c.id, 'consentimento', CONSENT_VERSION, ip); }
+  encerrarSessoes(c.id);
+  auditar(c.id, c.tipo === 'convite' ? 'convite_aceito' : 'senha_redefinida', null, ip);
+  const u = db.prepare('SELECT * FROM usuarios WHERE id=?').get(c.id);
+  json(res, 200, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(req, u, ip) });
 });
 
 // leitura de partitura (OMR)
@@ -507,8 +609,9 @@ rota('POST', '/api/turmas/:id/alunos', async (req, res, { u, p }) => {
   if (!exige(u, 'professor')) return erro(res, 403, 'Só professores.');
   const t = turmaDoProfessor(u, p.id); if (!t) return erro(res, 404, 'Turma não encontrada.');
   const b = await lerJSON(req);
-  const al = db.prepare('SELECT id FROM usuarios WHERE email=? AND ativo=1').get(limpa(b.email, 254).toLowerCase());
-  if (!al) return erro(res, 404, 'Nenhum aluno com este e-mail. Peça que ele crie a conta primeiro.');
+  const login = limpa(b.login ?? b.email, 254).toLowerCase();
+  const al = login && db.prepare('SELECT id FROM usuarios WHERE (email=? OR lower(usuario)=?) AND ativo=1').get(login, login);
+  if (!al) return erro(res, 404, 'Nenhum aluno com este e-mail ou usuário. Peça que ele crie a conta (ou que um administrador a crie).');
   db.prepare('INSERT OR IGNORE INTO turma_alunos(turma_id,aluno_id) VALUES(?,?)').run(t.id, al.id);
   json(res, 200, { ok: true });
 });
@@ -538,28 +641,184 @@ rota('GET', '/api/turmas/:id/progresso', (req, res, { u, p }) => {
 });
 
 // administração (admin e root)
-rota('GET', '/api/admin/usuarios', (req, res, { u }) => {
+// Hierarquia: ninguém gere a si mesmo nem o root pela API (root: npm run reset-root); admin gere aluno e professor; root gere também admin.
+function alvoGerivel(u, id, res) {
+  const alvo = db.prepare('SELECT * FROM usuarios WHERE id=?').get(+id);
+  if (!alvo) { erro(res, 404, 'Usuário não encontrado.'); return null; }
+  if (alvo.id === u.id) { erro(res, 403, 'Use a seção Conta para alterar a sua própria conta.'); return null; }
+  if (alvo.papel === 'root' || (alvo.papel === 'admin' && u.papel !== 'root')) { erro(res, 403, 'Sem permissão para alterar este usuário.'); return null; }
+  return alvo;
+}
+// valida nome, e-mail e usuário (login sem e-mail, útil para crianças) contra duplicidade
+function dadosDeConta(b, atual) {
+  const out = {};
+  if (b.nome != null) { out.nome = limpa(b.nome, 80); if (out.nome.length < 2) return { erro: 'Informe o nome.' }; }
+  if (b.email != null) {
+    out.email = limpa(b.email, 254).toLowerCase() || null;
+    if (out.email && !EMAIL_RE.test(out.email)) return { erro: 'E-mail inválido.' };
+    if (out.email && db.prepare('SELECT 1 FROM usuarios WHERE email=? AND id<>?').get(out.email, atual?.id ?? 0)) return { erro: 'Já existe uma conta com este e-mail.', status: 409 };
+  }
+  if (b.usuario != null) {
+    out.usuario = limpa(b.usuario, 32).toLowerCase() || null;
+    if (out.usuario && (!USUARIO_RE.test(out.usuario) || out.usuario === 'root')) return { erro: 'Usuário deve ter 3 a 32 letras minúsculas, números, ponto, hífen ou sublinhado.' };
+    if (out.usuario && db.prepare('SELECT 1 FROM usuarios WHERE lower(usuario)=? AND id<>?').get(out.usuario, atual?.id ?? 0)) return { erro: 'Este nome de usuário já está em uso.', status: 409 };
+  }
+  const email = 'email' in out ? out.email : atual?.email, usuario = 'usuario' in out ? out.usuario : atual?.usuario;
+  if (!email && !usuario) return { erro: 'Informe um e-mail ou um nome de usuário para o login.' };
+  return { out };
+}
+const ADM_CAMPOS = 'id,usuario,email,nome,papel,ativo,trocar_senha,criado_em,ultimo_login,senha_trocada_em,bloqueado_ate,criado_por';
+const resumoAdm = x => {
+  const { senha, bloqueado_ate, ...r } = x;
+  return { ...r, ativo: !!x.ativo, trocar_senha: !!x.trocar_senha, pendente: pendente(x), bloqueado: bloqueado(x), bloqueado_ate: bloqueado(x) ? bloqueado_ate : null };
+};
+rota('GET', '/api/admin/usuarios', (req, res, { u, url }) => {
   if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
-  json(res, 200, { usuarios: db.prepare('SELECT id,usuario,email,nome,papel,ativo,criado_em FROM usuarios ORDER BY id').all() });
+  const q = limpa(url.searchParams.get('q'), 80).toLowerCase(), papel = url.searchParams.get('papel'), sit = url.searchParams.get('situacao');
+  const where = [], args = [];
+  if (q) { where.push("(lower(nome) LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\' OR lower(COALESCE(usuario,'')) LIKE ? ESCAPE '\\')"); const l = '%' + q.replace(/[\\%_]/g, '\\$&') + '%'; args.push(l, l, l); }
+  if (PODE[papel]) { where.push('papel=?'); args.push(papel); }
+  if (sit === 'ativo') where.push('ativo=1'); else if (sit === 'inativo') where.push('ativo=0');
+  else if (sit === 'bloqueado') { where.push('bloqueado_ate>?'); args.push(agora()); } else if (sit === 'pendente') where.push("senha NOT LIKE 'scrypt$%'");
+  const lista = db.prepare(`SELECT ${ADM_CAMPOS}, senha, (SELECT COUNT(*) FROM sessoes s WHERE s.usuario_id=usuarios.id AND s.expira>?) AS sessoes FROM usuarios ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id LIMIT 2000`).all(agora(), ...args);
+  json(res, 200, { usuarios: lista.map(resumoAdm) });
+});
+rota('POST', '/api/admin/usuarios', async (req, res, { u, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  if (!limitar('criar:' + u.id, 200, 3600e3)) return erro(res, 429, 'Muitas contas criadas nesta hora.');
+  const b = await lerJSON(req);
+  const papel = b.papel || 'aluno';
+  if (!['aluno', 'professor', 'admin'].includes(papel)) return erro(res, 400, 'Papel inválido.');
+  if (papel === 'admin' && u.papel !== 'root') return erro(res, 403, 'Só o root cria administradores.');
+  const d = dadosDeConta({ nome: b.nome ?? '', email: b.email ?? '', usuario: b.usuario ?? '' }, null);
+  if (d.erro) return erro(res, d.status || 400, d.erro);
+  // sem senha utilizável até a pessoa abrir o convite, definir a própria senha e aceitar a política de privacidade
+  const r = db.prepare("INSERT INTO usuarios(usuario,email,nome,senha,papel,criado_em,criado_por) VALUES(?,?,?,'!pendente',?,?,?)").run(d.out.usuario, d.out.email, d.out.nome, papel, agora(), u.id);
+  const id = Number(r.lastInsertRowid);
+  const link = emitirLink(id, 'convite', u.id);
+  auditar(u.id, 'usuario_criado', `${id} (${papel})`, ip);
+  json(res, 201, { usuario: resumoAdm({ ...db.prepare(`SELECT ${ADM_CAMPOS}, senha FROM usuarios WHERE id=?`).get(id), sessoes: 0 }), link });
+});
+rota('GET', '/api/admin/usuarios/:id', (req, res, { u, p }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const x = db.prepare(`SELECT ${ADM_CAMPOS}, senha, consentimento_em, consentimento_versao FROM usuarios WHERE id=?`).get(+p.id);
+  if (!x) return erro(res, 404, 'Usuário não encontrado.');
+  json(res, 200, {
+    usuario: resumoAdm({ ...x, sessoes: sessoesDe(x.id, null).length }),
+    sessoes: sessoesDe(x.id, u.sessao_hash).map(({ atual, ...s }) => s),
+    links: db.prepare('SELECT tipo,expira,criado_em FROM credenciais_temp WHERE usuario_id=? AND usado_em IS NULL AND expira>? ORDER BY id DESC').all(x.id, agora()),
+    turmas: db.prepare('SELECT t.id,t.nome FROM turma_alunos ta JOIN turmas t ON t.id=ta.turma_id WHERE ta.aluno_id=? UNION SELECT id,nome FROM turmas WHERE professor_id=?').all(x.id, x.id),
+    eventos: db.prepare('SELECT quando,acao,detalhe,ip FROM auditoria WHERE usuario_id=? ORDER BY id DESC LIMIT 30').all(x.id)
+  });
 });
 rota('PATCH', '/api/admin/usuarios/:id', async (req, res, { u, p, ip }) => {
   if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
-  const alvo = db.prepare('SELECT * FROM usuarios WHERE id=?').get(+p.id);
-  if (!alvo) return erro(res, 404, 'Usuário não encontrado.');
-  if (alvo.papel === 'root' || (alvo.papel === 'admin' && u.papel !== 'root')) return erro(res, 403, 'Sem permissão para alterar este usuário.');
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
   const b = await lerJSON(req);
-  if (b.papel != null) {
-    if (!['aluno', 'professor', 'admin'].includes(b.papel)) return erro(res, 400, 'Papel inválido.');
-    if (b.papel === 'admin' && u.papel !== 'root') return erro(res, 403, 'Só o root cria administradores.');
+  if (b.papel != null && !['aluno', 'professor', 'admin'].includes(b.papel)) return erro(res, 400, 'Papel inválido.');
+  if (b.papel === 'admin' && u.papel !== 'root') return erro(res, 403, 'Só o root cria administradores.');
+  const d = dadosDeConta({ nome: b.nome, email: b.email, usuario: b.usuario }, alvo);
+  if (d.erro) return erro(res, d.status || 400, d.erro);
+  const mudou = Object.entries(d.out).filter(([k, v]) => v !== alvo[k]);
+  if (mudou.length) {
+    db.prepare(`UPDATE usuarios SET ${mudou.map(([k]) => k + '=?').join(', ')} WHERE id=?`).run(...mudou.map(([, v]) => v), alvo.id);
+    auditar(u.id, 'usuario_editado', `${alvo.id}: ${mudou.map(([k]) => k).join(', ')}`, ip);
+  }
+  if (b.papel != null && b.papel !== alvo.papel) {
     db.prepare('UPDATE usuarios SET papel=? WHERE id=?').run(b.papel, alvo.id);
     auditar(u.id, 'papel_alterado', `${alvo.id}: ${alvo.papel} -> ${b.papel}`, ip);
   }
-  if (b.ativo != null) { db.prepare('UPDATE usuarios SET ativo=? WHERE id=?').run(b.ativo ? 1 : 0, alvo.id); if (!b.ativo) db.prepare('DELETE FROM sessoes WHERE usuario_id=?').run(alvo.id); auditar(u.id, b.ativo ? 'usuario_ativado' : 'usuario_desativado', String(alvo.id), ip); }
+  if (b.ativo != null && !!b.ativo !== !!alvo.ativo) { db.prepare('UPDATE usuarios SET ativo=? WHERE id=?').run(b.ativo ? 1 : 0, alvo.id); if (!b.ativo) encerrarSessoes(alvo.id); auditar(u.id, b.ativo ? 'usuario_ativado' : 'usuario_desativado', String(alvo.id), ip); }
+  if (b.trocar_senha != null && !!b.trocar_senha !== !!alvo.trocar_senha) { db.prepare('UPDATE usuarios SET trocar_senha=? WHERE id=?').run(b.trocar_senha ? 1 : 0, alvo.id); auditar(u.id, 'troca_de_senha_exigida', `${alvo.id}: ${b.trocar_senha ? 'sim' : 'não'}`, ip); }
+  json(res, 200, { ok: true, usuario: resumoAdm({ ...db.prepare(`SELECT ${ADM_CAMPOS}, senha FROM usuarios WHERE id=?`).get(alvo.id), sessoes: sessoesDe(alvo.id, null).length }) });
+});
+// gera um link de uso único para a pessoa definir uma senha nova (o administrador nunca vê nem escolhe a senha)
+rota('POST', '/api/admin/usuarios/:id/link', async (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
+  if (!alvo.ativo) return erro(res, 400, 'Ative a conta antes de gerar o link.');
+  const b = await lerJSON(req);
+  const tipo = pendente(alvo) ? 'convite' : 'redefinicao';
+  const link = emitirLink(alvo.id, tipo, u.id);
+  const encerradas = tipo === 'redefinicao' && b.encerrar_sessoes !== false ? encerrarSessoes(alvo.id) : 0;
+  auditar(u.id, 'link_senha_gerado', `${alvo.id}: ${tipo === 'convite' ? 'convite' : 'redefinição'}${encerradas ? `, sessões encerradas: ${encerradas}` : ''}`, ip);
+  json(res, 201, { link, sessoes_encerradas: encerradas });
+});
+rota('DELETE', '/api/admin/usuarios/:id/link', (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
+  const n = Number(db.prepare('DELETE FROM credenciais_temp WHERE usuario_id=? AND usado_em IS NULL').run(alvo.id).changes);
+  if (n) auditar(u.id, 'link_senha_revogado', String(alvo.id), ip);
+  json(res, 200, { ok: true, revogados: n });
+});
+rota('DELETE', '/api/admin/usuarios/:id/sessoes', (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
+  const n = encerrarSessoes(alvo.id);
+  auditar(u.id, 'sessoes_encerradas', `${alvo.id}: ${n}`, ip);
+  json(res, 200, { ok: true, encerradas: n });
+});
+rota('POST', '/api/admin/usuarios/:id/desbloquear', (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
+  db.prepare('UPDATE usuarios SET falhas_login=0, bloqueado_ate=NULL WHERE id=?').run(alvo.id);
+  auditar(u.id, 'conta_desbloqueada', String(alvo.id), ip);
   json(res, 200, { ok: true });
 });
-rota('GET', '/api/admin/auditoria', (req, res, { u }) => {
+// exclusão definitiva pelo administrador (pedido do titular por outro canal, LGPD art. 18, VI); exige a senha de quem exclui
+rota('POST', '/api/admin/usuarios/:id/excluir', async (req, res, { u, p, ip }) => {
   if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
-  json(res, 200, { registros: db.prepare('SELECT * FROM auditoria ORDER BY id DESC LIMIT 300').all() });
+  const alvo = alvoGerivel(u, p.id, res); if (!alvo) return;
+  const b = await lerJSON(req);
+  if (!conferirSenha(String(b.senha || ''), u.senha)) return erro(res, 400, 'Sua senha está incorreta.');
+  excluirConta(alvo.id);
+  auditar(u.id, 'usuario_excluido', `id ${alvo.id} (${alvo.papel})`, ip);
+  json(res, 200, { ok: true });
+});
+rota('GET', '/api/admin/auditoria', (req, res, { u, url }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const where = [], args = [];
+  const uid = url.searchParams.get('usuario_id'), acao = url.searchParams.get('acao');
+  if (uid && /^\d+$/.test(uid)) { where.push('a.usuario_id=?'); args.push(+uid); }
+  if (acao && /^[a-z_]{2,40}$/.test(acao)) { where.push('a.acao=?'); args.push(acao); }
+  const lim = Math.min(1000, Math.max(1, +(url.searchParams.get('limite') || 300)));
+  json(res, 200, { registros: db.prepare(`SELECT a.*, u.nome AS usuario_nome FROM auditoria a LEFT JOIN usuarios u ON u.id=a.usuario_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT ${lim}`).all(...args) });
+});
+
+// minha conta: perfil (correção de dados, LGPD art. 18, III) e sessões ativas
+rota('PATCH', '/api/eu/perfil', async (req, res, { u, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const b = await lerJSON(req);
+  const email = b.email != null ? limpa(b.email, 254).toLowerCase() : undefined;
+  if (email !== undefined && email !== (u.email || '') && !conferirSenha(String(b.senha || ''), u.senha)) return erro(res, 400, 'Confirme a sua senha para trocar o e-mail.');
+  const d = dadosDeConta({ nome: b.nome, email }, u);
+  if (d.erro) return erro(res, d.status || 400, d.erro);
+  const mudou = Object.entries(d.out).filter(([k, v]) => v !== u[k]);
+  if (mudou.length) {
+    db.prepare(`UPDATE usuarios SET ${mudou.map(([k]) => k + '=?').join(', ')} WHERE id=?`).run(...mudou.map(([, v]) => v), u.id);
+    auditar(u.id, 'perfil_editado', mudou.map(([k]) => k).join(', '), ip);
+  }
+  json(res, 200, { usuario: publico(db.prepare('SELECT * FROM usuarios WHERE id=?').get(u.id)) });
+});
+rota('GET', '/api/eu/sessoes', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  json(res, 200, { sessoes: sessoesDe(u.id, u.sessao_hash) });
+});
+rota('DELETE', '/api/eu/sessoes/:id', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  if (!/^[0-9a-f]{16}$/.test(p.id)) return erro(res, 404, 'Sessão não encontrada.');
+  const s = db.prepare("SELECT token_hash FROM sessoes WHERE usuario_id=? AND substr(token_hash,1,16)=?").get(u.id, p.id);
+  if (!s) return erro(res, 404, 'Sessão não encontrada.');
+  db.prepare('DELETE FROM sessoes WHERE token_hash=?').run(s.token_hash);
+  auditar(u.id, 'sessao_encerrada', null, ip);
+  const atual = s.token_hash === u.sessao_hash;
+  json(res, 200, { ok: true, atual }, atual ? { 'Set-Cookie': cookieSessao('', 0) } : undefined);
+});
+rota('POST', '/api/eu/sessoes/encerrar-outras', (req, res, { u, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const n = encerrarSessoes(u.id, u.sessao_hash);
+  auditar(u.id, 'sessoes_encerradas', `outras: ${n}`, ip);
+  json(res, 200, { ok: true, encerradas: n });
 });
 
 // LGPD: portabilidade e eliminação (arts. 18, II, V e VI)
@@ -573,11 +832,7 @@ rota('POST', '/api/eu/excluir', async (req, res, { u, ip }) => {
   if (u.papel === 'root') return erro(res, 400, 'A conta root não pode ser excluída.');
   const b = await lerJSON(req);
   if (!conferirSenha(String(b.senha || ''), u.senha)) return erro(res, 400, 'Senha incorreta.');
-  for (const imp of db.prepare('SELECT id,tipo FROM importacoes WHERE dono_id=?').all(u.id)) { const i = fila.indexOf(imp.id); if (i >= 0) fila.splice(i, 1); fs.rmSync(arquivoDe(imp), { force: true }); }
-  const meus = db.prepare('SELECT id FROM partituras WHERE dono_id=?').all(u.id);
-  for (const pt of meus) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
-  db.prepare('DELETE FROM usuarios WHERE id=?').run(u.id); // cascata: sessões, partituras, práticas, playlists, importações, turmas, vínculos
-  db.prepare('UPDATE auditoria SET ip=NULL WHERE usuario_id=?').run(u.id);
+  excluirConta(u.id);
   auditar(null, 'conta_excluida', `id ${u.id}`, null);
   json(res, 200, { ok: true }, { 'Set-Cookie': cookieSessao('', 0) });
 });
@@ -594,6 +849,8 @@ const server = http.createServer(async (req, res) => {
   // proteção CSRF: toda alteração via API exige o cabeçalho X-Tocata (não enviado por formulários de outros sites)
   if (p.startsWith('/api/') && !['GET', 'HEAD'].includes(metodo) && req.headers['x-tocata'] !== '1') return erro(res, 403, 'Cabeçalho X-Tocata ausente.');
   const u = usuarioDe(req);
+  // troca de senha obrigatória (senha inicial do root, ou exigida pelo administrador): só conta, sessão e LGPD até trocar
+  if (u && u.trocar_senha && p.startsWith('/api/') && !/^\/api\/(sessao|auth\/|eu\/|omr\/status$)/.test(p)) return json(res, 403, { erro: 'Troque a sua senha antes de continuar (seção Conta).', trocar_senha: true });
   for (const r of rotas) {
     if (r.metodo !== metodo) continue;
     const m = r.re.exec(p);
@@ -606,5 +863,8 @@ const server = http.createServer(async (req, res) => {
 });
 // retoma leituras interrompidas por reinício (o arquivo original fica guardado)
 musica.then(() => { for (const r of db.prepare("SELECT id FROM importacoes WHERE status IN ('na_fila','lendo') ORDER BY id").all()) { db.prepare("UPDATE importacoes SET status='na_fila' WHERE id=?").run(r.id); enfileirar(r.id); } });
+// limpeza: sessões vencidas e links vencidos ou usados há mais de 30 dias
+const limpar = () => { db.prepare('DELETE FROM sessoes WHERE expira < ?').run(agora()); db.prepare('DELETE FROM credenciais_temp WHERE expira < ? OR usado_em < ?').run(new Date(Date.now() - 30 * 864e5).toISOString(), new Date(Date.now() - 30 * 864e5).toISOString()); };
+limpar(); setInterval(limpar, 3600e3).unref();
 server.listen(PORT, HOST, () => console.log(`[tocata] v${PKG.version} em http://${HOST}:${PORT}${BASE || ''}/ (${env('AMBIENTE') || 'local'})`));
 process.on('SIGTERM', () => server.close(() => process.exit(0)));
