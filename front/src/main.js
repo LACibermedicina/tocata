@@ -673,8 +673,9 @@ function boot() {
   initServer(app).then(s => {
     srv = s;
     if (!s) return libUI.start(new LocalLibrary());
-    if (s.user) return libUI.start(new ServerLibrary());
-    s.onLogin = () => libUI.start(new ServerLibrary());
+    // com troca de senha pendente, a biblioteca só abre depois da troca (o servidor recusa o resto até lá)
+    s.onLogin = () => { if (!s.started) { s.started = true; libUI.start(new ServerLibrary()); } };
+    if (s.user && !s.user.trocar_senha) s.onLogin();
   });
   document.body.classList.add('ready');
 }

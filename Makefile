@@ -1,5 +1,5 @@
 # Tocata — atalhos de desenvolvimento e operação
-.PHONY: run front check test test-api test-music zip setup-teste setup-prod
+.PHONY: run front check test test-api test-music test-senha zip setup-teste setup-prod
 DATA ?= /tmp/tocata-dev
 front:          ## compila a interface em public/index.html (three.js + pdf.js; precisa de rede na 1ª vez)
 	cd front && npm install --no-audit --no-fund && node build.mjs ../public/index.html
@@ -10,12 +10,14 @@ public/index.html:
 check:          ## sintaxe do servidor, testes e scripts
 	@for f in server.js lib/*.js tests/*.js; do node --check $$f || exit 1; done
 	@bash -n deploy/setup-vps.sh && bash -n deploy/remote-deploy.sh && bash -n deploy/bootstrap-vps.sh && bash -n deploy/atualizar.sh && sh -n deploy/backup.sh && echo "check ok"
-test-music:     ## parser, juiz, dedilhados (12)
+test-music:     ## parser, juiz, dedilhados (14)
 	node tests/music.test.mjs
+test-senha:     ## política de senhas (7)
+	node tests/senha.test.js
 test-api:       ## API, RBAC, LGPD, importações e playlists contra um servidor temporário (IA simulada)
 	@rm -rf /tmp/tocata-td && (DATA_DIR=/tmp/tocata-td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js >/tmp/tocata-test.log 2>&1 & echo $$! > /tmp/tocata-test.pid); sleep 1.5
 	@node tests/api.test.js; R=$$?; kill `cat /tmp/tocata-test.pid`; exit $$R
-test: check test-music test-api
+test: check test-music test-senha test-api
 zip:            ## pacote para envio
 	cd .. && zip -qr tocata-v$$(node -p "require('./tocata/package.json').version").zip tocata -x 'tocata/.git/*' 'tocata/data/*' 'tocata/.env' 'tocata/.env.gerado' 'tocata/.env.segredos' 'tocata/front/node_modules/*' 'tocata/public/index.html'
 setup-teste:    ## na VPS: configurar homologação

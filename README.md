@@ -1,4 +1,4 @@
-# Tocata — partitura em PDF vira playlist e estação de prática · v0.2.0-alpha
+# Tocata — partitura em PDF vira playlist e estação de prática · v0.3.0-alpha
 
 **PROJETO_NOME:** Tocata · **SUBDOMINIO:** tocata.m3d.pro · **Homologação:** tocata.m3d.pro/teste/ · **VPS:** 159.223.22.82 · **Repo:** LACibermedicina/tocata
 
@@ -15,7 +15,8 @@ O aluno anexa o PDF (uma música ou uma coletânea inteira), foto, MusicXML ou M
 | Dedilhado 3D | Three.js procedural: piano, flauta doce, flauta transversal, saxofones alto e tenor, clarinete, violão, ukulele, violino e voz |
 | Professor virtual | Dicas na hora: nota errada (o que tocou × o que era + dedilhado), afinação em cents por família, adiantou/atrasou |
 | Progresso | Pontos, combo, estrelas, XP, nível, sequência de dias, acerto por compasso (clique para repetir em loop) |
-| Conta (servidor) | Login, LGPD, turmas do professor (atribuir a música atual), administração de usuários, auditoria |
+| Conta (servidor) | Login, LGPD, turmas do professor (atribuir a música atual), perfil, sessões ativas |
+| Usuários e credenciais | Admin cria contas (com e-mail ou só usuário) e envia convite por link de uso único; link de nova senha; bloqueio por tentativas; exigir troca de senha; encerrar sessões; busca e filtros; auditoria |
 
 - Mudanças: [`CHANGELOG.md`](CHANGELOG.md) · Documentação técnica: [`DOCUMENTACAO.md`](DOCUMENTACAO.md) · Política: `/privacidade`
 - 5 idiomas (PT, EN, ES, IT, FR) pelas bandeiras, inclusive antes do login.
@@ -25,7 +26,7 @@ O aluno anexa o PDF (uma música ou uma coletânea inteira), foto, MusicXML ou M
 node --version          # 22.13+
 make front              # compila a interface em public/index.html (baixa three, pdf.js e esbuild só para o build)
 make run                # http://127.0.0.1:3000  (root / dev-root-123456)
-make test               # 14 testes de música + 33 de API (IA simulada)
+make test               # 14 testes de música + 7 de senha + 45 de API (IA simulada)
 ```
 O servidor não usa dependências npm (Node puro + `node:sqlite`). A pasta `front/` tem as fontes da interface; o Docker compila tudo sozinho.
 
@@ -45,7 +46,9 @@ Acompanhar: `tail -f /var/log/tocata-atualizar.log` · `systemctl list-timers to
 
 Modo alternativo (push por SSH a partir do GitHub, como no Somnia): `bash tools/configurar-secrets.sh` e a variável de repositório `DEPLOY_SSH=true`.
 
-Senha inicial do root na VPS: `sudo cat /opt/tocata-teste/.env.gerado` (ou `/opt/tocata/.env.gerado`). O primeiro acesso pede a troca.
+Senha inicial do root na VPS: `sudo cat /opt/tocata-teste/.env.gerado` (ou `/opt/tocata/.env.gerado`). O primeiro acesso obriga a troca (o servidor recusa o resto da API até lá). Esqueceu a senha do root? `npm run reset-root` com `ROOT_PASSWORD` definido (também encerra as sessões e desbloqueia).
+
+O servidor não envia e-mail: convites e redefinições de senha são links de uso único que o administrador copia em **Conta → Usuários e credenciais** e repassa à pessoa.
 
 | Ambiente | Branch | URL | Pasta | Porta (127.0.0.1) | Dados |
 |---|---|---|---|---|---|

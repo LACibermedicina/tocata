@@ -1,10 +1,11 @@
-# Tocata — documentação técnica (v0.2.0-alpha)
+# Tocata — documentação técnica (v0.3.0-alpha)
 
 ## 1. Estrutura
 ```
 server.js              API, contas, RBAC, LGPD, estáticos (Node 22, sem npm)
 lib/music.mjs          núcleo musical (notação Tocata, várias músicas por arquivo, resumo) — navegador e servidor
 lib/omr.js             leitura de partitura no servidor (Claude com continuação; OMR_URL opcional)
+lib/senha.js           política de senhas, tokens de link (servidor e testes)
 lib/omr-prompt.mjs     instrução de transcrição (várias músicas por arquivo) — fonte única para navegador e servidor
 front/src/*.js         interface (ES modules) → front/build.mjs → public/index.html (um arquivo)
   main.js              seções, estação de prática, interface do player (app.listen/pause/seek)
@@ -20,10 +21,10 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   game.js              palco em Canvas: fall notes, pista por corda, partitura rolante
   three-view.js        dedilhado 3D procedural
   omr.js               PDF → imagens (pdf.js) e provedores de leitura (artefato / servidor)
-  server-mode.js       login, seção Conta, turmas, administração
+  server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   14 testes · tests/api.test.js 33 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -86,7 +87,8 @@ Todas as rotas que alteram dados exigem o cabeçalho `X-Tocata: 1` (proteção c
 | GET /healthz · /versao | todos | saúde e versão |
 | GET /api/sessao | todos | usuário atual |
 | POST /api/auth/cadastro | todos | nome, email, senha (8+), `consentimento: true` |
-| POST /api/auth/login · /sair · /senha | todos / logado | login por e-mail ou usuário; 10 tentativas/15 min por login |
+| POST /api/auth/login · /sair · /senha | todos / logado | login por e-mail ou usuário; 10 tentativas/15 min por login; 5 senhas erradas seguidas bloqueiam a conta 15 min; trocar a senha encerra as outras sessões |
+| POST /api/auth/link/consultar · /api/auth/link/usar | todos | `{ token }` do link de convite/nova senha; usar define a senha (e o consentimento, se faltar) e abre a sessão |
 | GET /api/omr/status · POST /api/omr | logado | leitura por IA (síncrona) |
 | POST /api/importacoes · GET /api/importacoes · GET/DELETE /api/importacoes/:id | dono (admin) | anexar e transcrever em segundo plano; até 5 leituras em andamento por usuário |
 | GET /api/importacoes/:id/arquivo | dono, turma, admin | arquivo original para a revisão |
@@ -94,7 +96,13 @@ Todas as rotas que alteram dados exigem o cabeçalho `X-Tocata: 1` (proteção c
 | GET/POST /api/partituras · GET/PUT/DELETE /api/partituras/:id | dono, turma (leitura), admin | biblioteca |
 | GET/POST /api/praticas | logado | resultados das práticas |
 | GET/POST /api/turmas · POST /api/turmas/:id/alunos · DELETE …/alunos/:aluno · POST …/partituras · GET …/progresso | professor (as suas), admin (todas) | turmas |
-| GET /api/admin/usuarios · PATCH /api/admin/usuarios/:id · GET /api/admin/auditoria | admin, root | papéis e ativação (só o root cria admin) |
+| GET /api/admin/usuarios?q=&papel=&situacao= | admin, root | lista com situação (ativo, desativado, convite pendente, bloqueado), último acesso e nº de sessões |
+| POST /api/admin/usuarios | admin, root | `{ nome, email?, usuario?, papel }` → conta sem senha + link de convite (72 h) |
+| GET · PATCH /api/admin/usuarios/:id | admin, root | detalhe (sessões, links pendentes, turmas, eventos) · nome, e-mail, usuário, papel, ativo, trocar_senha |
+| POST · DELETE /api/admin/usuarios/:id/link | admin, root | gera link de nova senha (24 h; encerra as sessões, salvo `encerrar_sessoes:false`) · revoga |
+| DELETE /api/admin/usuarios/:id/sessoes · POST …/desbloquear · POST …/excluir | admin, root | encerrar sessões · desbloquear · excluir a conta (`{ senha }` de quem exclui) |
+| GET /api/admin/auditoria?usuario_id=&acao=&limite= | admin, root | registros com o nome de quem fez |
+| PATCH /api/eu/perfil · GET /api/eu/sessoes · DELETE /api/eu/sessoes/:id · POST /api/eu/sessoes/encerrar-outras | logado | corrigir nome/e-mail (e-mail exige a senha) · sessões ativas |
 | GET /api/eu/exportar · POST /api/eu/excluir | logado | LGPD: portabilidade e eliminação |
 
 ## 7. Papéis
@@ -102,7 +110,16 @@ Todas as rotas que alteram dados exigem o cabeçalho `X-Tocata: 1` (proteção c
 |---|---|---|---|---|
 | Praticar, biblioteca própria, exportar/excluir conta | ✓ | ✓ | ✓ | (não exclui) |
 | Criar turma, atribuir partitura, ver progresso | | as suas | todas | todas |
-| Mudar papel / desativar | | | aluno ↔ professor | inclui admin |
+| Criar usuário, editar, desativar, gerar link de senha, encerrar sessões, desbloquear, excluir | | | aluno e professor | inclui admin |
+
+Ninguém altera a própria conta nem o root pela administração (o root muda só por `npm run reset-root`).
+
+## 7.1 Credenciais
+- **Senhas:** scrypt (N=16384). Mínimo de 8 caracteres (aluno), 10 (professor), 12 (admin e root), máximo 128; recusadas senhas comuns (também com acento, pontuação ou número no fim), sequências e repetições, e senhas que contêm o nome, o usuário ou o e-mail (`lib/senha.js`). Sem exigência de símbolos nem troca periódica (NIST SP 800-63B).
+- **Troca obrigatória:** `trocar_senha` (senha inicial do root ou exigida pelo admin) faz a API responder 403 `{ trocar_senha: true }` a tudo, exceto sessão, `/api/auth/*`, `/api/eu/*` e `/api/omr/status`.
+- **Links de uso único:** convite (72 h) ou nova senha (24 h). Só o SHA-256 do token fica em `credenciais_temp`; o token vai no fragmento `#definir-senha=` (não chega aos logs do Nginx) e a interface o apaga da barra de endereço. Gerar um link novo invalida o anterior; trocar a senha invalida os pendentes.
+- **Sessões:** guardam IP, navegador e último uso (gravado a cada 5 min). O identificador mostrado é o prefixo do hash, nunca o token. Desativar a conta, receber link de nova senha ou definir senha por link encerra todas; trocar a senha encerra as outras.
+- **Bloqueio:** 5 senhas erradas seguidas → `bloqueado_ate` (+15 min), auditado como `conta_bloqueada`; o admin pode desbloquear. Somam-se os limites em memória (30/15 min por IP, 10/15 min por login).
 
 ## 8. LGPD
-Consentimento versionado (`2026-12-01`) gravado no cadastro; áudio do microfone nunca sai do aparelho; arquivos anexados ficam em `uploads/` com permissão 600 e só o dono (ou alunos da turma da música, ou admin) os vê; exportação JSON completa (inclui playlists e importações); exclusão em cascata (arquivos enviados, músicas, playlists, importações, práticas, vínculos, sessões) e remoção do IP na auditoria; backups por 14 dias; política em `/privacidade`.
+Consentimento versionado (`2026-12-01`) gravado no cadastro ou no aceite do convite (conta criada pelo admin começa sem consentimento); áudio do microfone nunca sai do aparelho; arquivos anexados ficam em `uploads/` com permissão 600 e só o dono (ou alunos da turma da música, ou admin) os vê; exportação JSON completa (inclui playlists e importações); exclusão em cascata (arquivos enviados, músicas, playlists, importações, práticas, vínculos, sessões) e remoção do IP na auditoria; backups por 14 dias; política em `/privacidade`.

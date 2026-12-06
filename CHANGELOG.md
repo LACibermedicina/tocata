@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.0-alpha — 2026-12-05
+Controle de credenciais e usuários.
+
+### Usuários (administração)
+- Criar conta pela administração com e-mail ou só nome de usuário (alunos sem e-mail); a pessoa recebe um link de convite de uso único (72 h) para definir a própria senha e aceitar a política de privacidade.
+- Editar nome, e-mail, usuário e papel; ativar/desativar; exigir troca de senha no próximo acesso; excluir a conta (exige a senha de quem exclui).
+- Busca por nome, e-mail ou usuário e filtros por papel e situação (ativo, desativado, convite pendente, bloqueado); último acesso e número de sessões na lista.
+- Janela "Gerenciar" com sessões ativas, links pendentes, turmas e eventos recentes do usuário. Auditoria recente com nome de quem fez e filtros na API.
+- Hierarquia: admin gere aluno e professor; root gere também admin; ninguém altera a si mesmo nem o root pela administração.
+
+### Credenciais
+- Política de senhas (`lib/senha.js`): mínimo por papel (8/10/12), sem senhas comuns, sequências, repetições ou dados pessoais. Aplicada no cadastro, na troca e nos links.
+- Link de nova senha (24 h) gerado pelo admin, sem que ele conheça a senha; revogável; encerra as sessões da pessoa. Tela "Esqueci a senha" explica o caminho.
+- Bloqueio após 5 senhas erradas seguidas (15 min), com desbloqueio pelo admin.
+- Troca de senha obrigatória imposta pelo servidor (antes só um aviso); trocar a senha encerra as outras sessões e invalida links pendentes; a nova senha precisa ser diferente.
+- Sessões ativas na Conta (aparelho, IP, entrada, último uso), com "Encerrar" e "Encerrar todas as outras".
+- Perfil: corrigir nome e e-mail (o e-mail exige a senha).
+- `npm run reset-root` também desbloqueia o root e encerra as sessões dele.
+
+### Outros
+- Professor adiciona aluno à turma por e-mail ou nome de usuário.
+- Exportação LGPD inclui sessões ativas e datas de último acesso e troca de senha. Política de privacidade descreve sessões, bloqueio e convites.
+- Tabelas/colunas novas: `credenciais_temp`; `usuarios.ultimo_login`, `senha_trocada_em`, `falhas_login`, `bloqueado_ate`, `criado_por`; `sessoes.ip`, `agente`, `ultimo_uso` (migração automática).
+- Testes: 7 de senha e 45 de API (12 novos de credenciais).
+
 ## v0.2.0-alpha — 2026-12-01
 Biblioteca em estilo playlist, PDF com várias músicas e interface reorganizada por função.
 

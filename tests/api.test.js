@@ -76,6 +76,28 @@ async function esperarImportacao(j, id) {
     const r = await fetch(URL0 + '/api/auth/login', { method: 'POST', headers: { 'X-Tocata': '1', 'content-type': 'application/json' }, body: JSON.stringify({ login: `beto-${sufixo}@ex.com`, senha: 'segredo-456' }) });
     assert.match(r.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
   });
+  const ROOT_PW = process.env.ROOT_PASSWORD || 'testroot-123456', ROOT_NOVA = 'ritmo-compasso-forte-77';
+  await t('troca de senha obrigatória: root com senha inicial só acessa a conta', async () => {
+    const outra = jar();
+    assert.equal((await req(outra, 'POST', '/api/auth/login', { login: 'root', senha: ROOT_PW })).s, 200);
+    const r = await req(root, 'GET', '/api/admin/usuarios');
+    assert.equal(r.s, 403); assert.equal(r.b.trocar_senha, true);
+    assert.equal((await req(root, 'GET', '/api/sessao')).s, 200);
+    assert.equal((await req(root, 'GET', '/api/eu/sessoes')).s, 200);
+    // política: curta, comum, sequência, igual à atual
+    for (const nova of ['curta-1', 'password123456', '123456789012', ROOT_PW]) assert.equal((await req(root, 'POST', '/api/auth/senha', { atual: ROOT_PW, nova })).s, 400, nova);
+    const ok = await req(root, 'POST', '/api/auth/senha', { atual: ROOT_PW, nova: ROOT_NOVA });
+    assert.equal(ok.s, 200); assert.equal(ok.b.sessoes_encerradas, 1);
+    assert.equal((await req(outra, 'GET', '/api/sessao')).b.usuario, null); // a outra sessão caiu
+    assert.equal((await req(root, 'GET', '/api/sessao')).b.usuario.trocar_senha, false);
+    assert.equal((await req(root, 'GET', '/api/admin/usuarios')).s, 200);
+  });
+  await t('política de senha no cadastro', async () => {
+    for (const senha of ['password123', '12345678', 'aaaaaaaaaa', 'abcabcabcabc', `fulano${sufixo}x`]) {
+      const r = await req(jar(), 'POST', '/api/auth/cadastro', { nome: 'Fulano', email: `fulano${sufixo}@ex.com`, senha, consentimento: true });
+      assert.equal(r.s, 400, senha);
+    }
+  });
   let pid;
   await t('partitura: criar, ler, editar', async () => {
     const r = await req(ana, 'POST', '/api/partituras', { titulo: 'Escala', texto: '@title Escala\n@part M\nC4 D4 E4 F4 | G4:w' });
@@ -240,6 +262,136 @@ async function esperarImportacao(j, id) {
     const acoes = r.b.registros.map(x => x.acao);
     ['cadastro', 'login', 'login_falhou', 'papel_alterado', 'dados_exportados', 'conta_excluida'].forEach(a => assert.ok(acoes.includes(a), a));
     assert.ok(!JSON.stringify(r.b).includes('segredo-'));
+  });
+  // ---------- controle de credenciais e usuários (v0.3) ----------
+  const DORA_PW = 'violino-azul-do-mar';
+  let joaoId, linkJoao, doraId, admJar = jar(), admId;
+  await t('admin cria conta sem e-mail (usuário) e recebe link de convite', async () => {
+    assert.equal((await req(prof, 'POST', '/api/admin/usuarios', { nome: 'X', usuario: 'xx-teste' })).s, 403);
+    assert.equal((await req(root, 'POST', '/api/admin/usuarios', { nome: 'Sem login' })).s, 400);
+    assert.equal((await req(root, 'POST', '/api/admin/usuarios', { nome: 'Inválido', usuario: 'Com Espaço' })).s, 400);
+    assert.equal((await req(root, 'POST', '/api/admin/usuarios', { nome: 'Dup', email: `clara-${sufixo}@ex.com` })).s, 409);
+    const r = await req(root, 'POST', '/api/admin/usuarios', { nome: 'João Pedro', usuario: `joao.${sufixo}`, papel: 'aluno' });
+    assert.equal(r.s, 201); joaoId = r.b.usuario.id; linkJoao = r.b.link.token;
+    assert.equal(r.b.usuario.pendente, true); assert.equal(r.b.link.tipo, 'convite');
+    assert.ok(r.b.link.caminho.endsWith('#definir-senha=' + linkJoao));
+    assert.equal((await req(root, 'POST', '/api/admin/usuarios', { nome: 'Outro', usuario: `JOAO.${sufixo}` })).s, 409);
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao.${sufixo}`, senha: '!pendente' })).s, 401);
+    const l = await req(root, 'GET', '/api/admin/usuarios?situacao=pendente');
+    assert.ok(l.b.usuarios.some(u => u.id === joaoId));
+    assert.ok(l.b.usuarios.every(u => !('senha' in u)));
+  });
+  await t('convite: consultar, exigir consentimento e política, usar uma vez', async () => {
+    const joao = jar();
+    assert.equal((await req(joao, 'POST', '/api/auth/link/consultar', { token: 'x'.repeat(43) })).s, 404);
+    const c = await req(joao, 'POST', '/api/auth/link/consultar', { token: linkJoao });
+    assert.equal(c.s, 200); assert.equal(c.b.tipo, 'convite'); assert.equal(c.b.nome, 'João Pedro'); assert.equal(c.b.precisa_consentimento, true);
+    assert.equal((await req(joao, 'POST', '/api/auth/link/usar', { token: linkJoao, senha: 'tambor-grave-9' })).s, 400); // sem consentimento
+    assert.equal((await req(joao, 'POST', '/api/auth/link/usar', { token: linkJoao, senha: `joao.${sufixo}1`, consentimento: true })).s, 400); // contém o usuário
+    const u = await req(joao, 'POST', '/api/auth/link/usar', { token: linkJoao, senha: 'tambor-grave-9', consentimento: true });
+    assert.equal(u.s, 200); assert.equal(u.b.usuario.nome, 'João Pedro');
+    assert.equal((await req(joao, 'GET', '/api/sessao')).b.usuario.id, joaoId);
+    assert.equal((await req(jar(), 'POST', '/api/auth/link/usar', { token: linkJoao, senha: 'outra-senha-boa', consentimento: true })).s, 404); // uso único
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `JOAO.${sufixo}`, senha: 'tambor-grave-9' })).s, 200);
+    const e = (await req(joao, 'GET', '/api/eu/exportar')).b;
+    assert.ok(e.usuario.consentimento_versao); assert.ok(e.sessoes_ativas.length >= 1);
+    assert.ok(!JSON.stringify(e).includes(linkJoao)); assert.ok(!JSON.stringify(e).includes('token_hash'));
+  });
+  await t('professor adiciona aluno à turma pelo nome de usuário', async () => {
+    assert.equal((await req(prof, 'POST', `/api/turmas/${turma}/alunos`, { login: `joao.${sufixo}` })).s, 200);
+    assert.equal((await req(prof, 'GET', `/api/turmas/${turma}/progresso`)).b.alunos.some(a => a.nome === 'João Pedro'), true);
+  });
+  await t('hierarquia: só root cria/gere admin; ninguém altera a si mesmo pela administração', async () => {
+    const r = await req(root, 'POST', '/api/admin/usuarios', { nome: 'Dora Admin', email: `dora-${sufixo}@ex.com`, papel: 'admin' });
+    assert.equal(r.s, 201); admId = r.b.usuario.id;
+    assert.equal((await req(admJar, 'POST', '/api/auth/link/usar', { token: r.b.link.token, senha: 'lua-cheia-x', consentimento: true })).s, 400); // admin: 12+ (esta tem 11)
+    assert.equal((await req(admJar, 'POST', '/api/auth/link/usar', { token: r.b.link.token, senha: DORA_PW, consentimento: true })).s, 200);
+    assert.equal((await req(admJar, 'POST', '/api/admin/usuarios', { nome: 'Outro Admin', usuario: `adm2-${sufixo}`, papel: 'admin' })).s, 403);
+    assert.equal((await req(admJar, 'PATCH', `/api/admin/usuarios/${admId}`, { papel: 'aluno' })).s, 403);
+    assert.equal((await req(admJar, 'PATCH', '/api/admin/usuarios/1', { ativo: false })).s, 403);
+    assert.equal((await req(root, 'PATCH', '/api/admin/usuarios/1', { nome: 'Eu mesmo' })).s, 403);
+    assert.equal((await req(admJar, 'PATCH', `/api/admin/usuarios/${joaoId}`, { nome: 'João P. Souza', email: `joao-${sufixo}@ex.com` })).b.usuario.email, `joao-${sufixo}@ex.com`);
+    assert.equal((await req(admJar, 'PATCH', `/api/admin/usuarios/${joaoId}`, { email: `clara-${sufixo}@ex.com` })).s, 409);
+    const busca = await req(admJar, 'GET', '/api/admin/usuarios?q=souza');
+    assert.deepEqual(busca.b.usuarios.map(u => u.id), [joaoId]);
+    assert.equal((await req(admJar, 'GET', '/api/admin/usuarios?q=%25')).b.usuarios.length, 0); // curinga escapado
+  });
+  await t('bloqueio após 5 senhas erradas e desbloqueio pelo admin', async () => {
+    for (let i = 0; i < 5; i++) assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'errada-' + i })).s, 401);
+    const b = await req(jar(), 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'tambor-grave-9' });
+    assert.equal(b.s, 429); assert.match(b.b.erro, /bloqueada/);
+    assert.ok((await req(admJar, 'GET', '/api/admin/usuarios?situacao=bloqueado')).b.usuarios.some(u => u.id === joaoId));
+    assert.equal((await req(admJar, 'POST', `/api/admin/usuarios/${joaoId}/desbloquear`)).s, 200);
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'tambor-grave-9' })).s, 200);
+  });
+  await t('sessões: listar, encerrar uma, encerrar as outras', async () => {
+    const a = jar(), b = jar(), c = jar();
+    for (const j of [a, b, c]) assert.equal((await req(j, 'POST', '/api/auth/login', { login: `dora-${sufixo}@ex.com`, senha: DORA_PW }, { 'user-agent': 'Teste/1.0' })).s, 200);
+    const l = (await req(a, 'GET', '/api/eu/sessoes')).b.sessoes;
+    assert.ok(l.length >= 4); assert.equal(l.filter(s => s.atual).length, 1); assert.equal(l[0].agente, 'Teste/1.0');
+    assert.ok(l.every(s => /^[0-9a-f]{16}$/.test(s.id)));
+    const idB = (await req(b, 'GET', '/api/eu/sessoes')).b.sessoes.find(s => s.atual).id;
+    assert.equal((await req(a, 'DELETE', `/api/eu/sessoes/${idB}`)).s, 200);
+    assert.equal((await req(b, 'GET', '/api/sessao')).b.usuario, null);
+    assert.equal((await req(jar(), 'DELETE', `/api/eu/sessoes/${idB}`)).s, 401);
+    assert.equal((await req(a, 'POST', '/api/eu/sessoes/encerrar-outras')).b.encerradas >= 2, true);
+    assert.equal((await req(c, 'GET', '/api/sessao')).b.usuario, null);
+    assert.equal((await req(admJar, 'GET', '/api/sessao')).b.usuario, null);
+    assert.equal((await req(a, 'GET', '/api/sessao')).b.usuario.id, admId);
+    admJar = a;
+  });
+  await t('admin: detalhe, link de redefinição encerra sessões e troca a senha', async () => {
+    const joao = jar();
+    await req(joao, 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'tambor-grave-9' });
+    const d = await req(admJar, 'GET', `/api/admin/usuarios/${joaoId}`);
+    assert.equal(d.s, 200); assert.ok(d.b.sessoes.length >= 1); assert.ok(d.b.eventos.some(e => e.acao === 'conta_bloqueada'));
+    assert.ok(!JSON.stringify(d.b).includes('token_hash') && !JSON.stringify(d.b).includes('scrypt$'));
+    const r = await req(admJar, 'POST', `/api/admin/usuarios/${joaoId}/link`, {});
+    assert.equal(r.s, 201); assert.equal(r.b.link.tipo, 'redefinicao'); assert.ok(r.b.sessoes_encerradas >= 1);
+    assert.equal((await req(joao, 'GET', '/api/sessao')).b.usuario, null);
+    assert.equal((await req(admJar, 'GET', `/api/admin/usuarios/${joaoId}`)).b.links.length, 1);
+    const c = await req(jar(), 'POST', '/api/auth/link/consultar', { token: r.b.link.token });
+    assert.equal(c.b.tipo, 'redefinicao'); assert.equal(c.b.precisa_consentimento, false);
+    assert.equal((await req(joao, 'POST', '/api/auth/link/usar', { token: r.b.link.token, senha: 'pandeiro-leve-42' })).s, 200);
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'tambor-grave-9' })).s, 401);
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao-${sufixo}@ex.com`, senha: 'pandeiro-leve-42' })).s, 200);
+    // link revogado não funciona
+    const r2 = await req(admJar, 'POST', `/api/admin/usuarios/${joaoId}/link`, { encerrar_sessoes: false });
+    assert.equal(r2.b.sessoes_encerradas, 0);
+    assert.equal((await req(admJar, 'DELETE', `/api/admin/usuarios/${joaoId}/link`)).b.revogados, 1);
+    assert.equal((await req(jar(), 'POST', '/api/auth/link/consultar', { token: r2.b.link.token })).s, 404);
+  });
+  await t('admin exige troca de senha e encerra sessões', async () => {
+    const joao = jar();
+    await req(joao, 'POST', '/api/auth/login', { login: `joao.${sufixo}`, senha: 'pandeiro-leve-42' });
+    assert.equal((await req(admJar, 'PATCH', `/api/admin/usuarios/${joaoId}`, { trocar_senha: true })).s, 200);
+    const r = await req(joao, 'GET', '/api/partituras');
+    assert.equal(r.s, 403); assert.equal(r.b.trocar_senha, true);
+    assert.equal((await req(joao, 'POST', '/api/auth/senha', { atual: 'pandeiro-leve-42', nova: 'cavaquinho-de-ouro' })).s, 200);
+    assert.equal((await req(joao, 'GET', '/api/partituras')).s, 200);
+    const s = await req(admJar, 'DELETE', `/api/admin/usuarios/${joaoId}/sessoes`);
+    assert.equal(s.b.encerradas, 1);
+    assert.equal((await req(joao, 'GET', '/api/sessao')).b.usuario, null);
+  });
+  await t('perfil: corrigir nome; trocar e-mail exige a senha', async () => {
+    const joao = jar();
+    await req(joao, 'POST', '/api/auth/login', { login: `joao.${sufixo}`, senha: 'cavaquinho-de-ouro' });
+    assert.equal((await req(joao, 'PATCH', '/api/eu/perfil', { nome: 'João Pedro Souza' })).b.usuario.nome, 'João Pedro Souza');
+    assert.equal((await req(joao, 'PATCH', '/api/eu/perfil', { email: `jp-${sufixo}@ex.com` })).s, 400);
+    assert.equal((await req(joao, 'PATCH', '/api/eu/perfil', { email: `jp-${sufixo}@ex.com`, senha: 'cavaquinho-de-ouro' })).b.usuario.email, `jp-${sufixo}@ex.com`);
+    assert.equal((await req(joao, 'PATCH', '/api/eu/perfil', { email: `clara-${sufixo}@ex.com`, senha: 'cavaquinho-de-ouro' })).s, 409);
+  });
+  await t('admin exclui conta (exige a própria senha) e a auditoria registra tudo sem segredos', async () => {
+    assert.equal((await req(admJar, 'POST', `/api/admin/usuarios/${joaoId}/excluir`, { senha: 'errada' })).s, 400);
+    assert.equal((await req(admJar, 'POST', `/api/admin/usuarios/${joaoId}/excluir`, { senha: DORA_PW })).s, 200);
+    assert.equal((await req(admJar, 'GET', `/api/admin/usuarios/${joaoId}`)).s, 404);
+    assert.equal((await req(jar(), 'POST', '/api/auth/login', { login: `joao.${sufixo}`, senha: 'cavaquinho-de-ouro' })).s, 401);
+    const a = (await req(root, 'GET', '/api/admin/auditoria?limite=1000')).b.registros;
+    ['usuario_criado', 'convite_aceito', 'conta_bloqueada', 'conta_desbloqueada', 'link_senha_gerado', 'senha_redefinida', 'link_senha_revogado', 'sessoes_encerradas', 'troca_de_senha_exigida', 'perfil_editado', 'usuario_excluido'].forEach(x => assert.ok(a.some(r => r.acao === x), x));
+    const f = (await req(root, 'GET', `/api/admin/auditoria?usuario_id=${admId}`)).b.registros;
+    assert.ok(f.length && f.every(r => r.usuario_id === admId)); assert.equal(f[0].usuario_nome, 'Dora Admin');
+    const tudo = JSON.stringify(a);
+    ['tambor-grave', 'pandeiro-leve', 'cavaquinho', DORA_PW, linkJoao].forEach(s => assert.ok(!tudo.includes(s), s));
   });
   await t('rotas estáticas e 404', async () => {
     assert.equal((await req(null, 'GET', '/privacidade')).s, 200);
