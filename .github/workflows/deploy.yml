@@ -18,10 +18,10 @@ on:
       ambiente: { required: true, type: string }
       ref: { required: false, type: string, default: '' }
     secrets:
-      VPS_HOST: { required: true }
-      VPS_USER: { required: true }
-      VPS_SSH_KEY: { required: true }
-      VPS_KNOWN_HOSTS: { required: true }
+      VPS_HOST: { required: false }
+      VPS_USER: { required: false }
+      VPS_SSH_KEY: { required: false }
+      VPS_KNOWN_HOSTS: { required: false }
       SERVIDOR_ENV: { required: false }
 concurrency:
   group: deploy-${{ inputs.ambiente || github.ref_name }}
