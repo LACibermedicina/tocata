@@ -1,6 +1,5 @@
-// Tocata — aplicação (protótipo v0.1.0-alpha)
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, measureRange, midiName, pcName, hzToMidi } from './music.js';
-import { parseMusicXML, parseMXL, parseMIDI } from './importers.js';
+// Tocata — aplicação v0.2: seções (Biblioteca, Praticar, Progresso, Ajuda), player e estação de prática
+import { parseTocata, melodyLine, octaveFit, partRange, measureRange, midiName, hzToMidi } from './music.js';
 import { DEMOS } from './demos.js';
 import { INSTRUMENTS, INSTRUMENT_ORDER, fingeringFor, RECORDER_HOLES, FLUTE_KEY_NAMES, SAX_KEY_NAMES, CLAR_KEY_NAMES } from './instruments.js';
 import { Synth, Transport, renderWav } from './synth.js';
@@ -8,10 +7,11 @@ import { mpm, Segmenter, analyzeBuffer } from './pitch.js';
 import { Judge, simulateStudent } from './judge.js';
 import { Stage } from './game.js';
 import { Fingering3D } from './three-view.js';
-import { pdfToImages, imageFileToPage, detectOMR, transcribePages } from './omr.js';
 import { LANGS, t, setLang, getLang, applyI18n } from './i18n.js';
 import { initServer } from './server-mode.js';
-let srv = null;
+import { LocalLibrary, ServerLibrary, DEMO } from './library.js';
+import { createLibraryUI } from './biblioteca.js';
+let srv = null, libUI = null, section = 'biblioteca';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -22,11 +22,11 @@ const store = {
 };
 
 const st = {
-  score: null, text: '', pieceId: 'ode', instId: store.get('inst', 'recorder'), partIdx: 0, transpose: 0,
+  score: null, text: '', song: null, instId: store.get('inst', 'recorder'), partIdx: 0, transpose: 0,
   speed: 1, loopA: 1, loopB: 1, repeat: false, wait: false, view: 'fall', guide: true, accomp: true, metronome: true,
   level: store.get('level', 'intermediario'), input: 'sim', latency: store.get('latency', 120), a4: 440, names: store.get('names', 'solf'),
   mode: 'idle', // idle | practice | listen | review
-  pages: [], file: null, provider: undefined, lastStats: null
+  lastStats: null
 };
 let actx = null, synth = null, transport = null, stage = null, fing3d = null, judge = null;
 let session = null;
@@ -43,16 +43,17 @@ function audio() {
 }
 
 // ---------- partitura ----------
-function loadText(text, id) {
+// song: { id, title, composer, kind, ... } da biblioteca; text: notação Tocata
+function loadSong(song, text) {
   const { score, errors } = parseTocata(text);
-  if (!score.parts.some(p => p.notes.length)) return errors;
-  stopAll();
-  if (srv && id !== 'import') srv.markLoaded(null);
-  st.score = score; st.text = text; st.pieceId = id || 'import';
-  st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0;
-  renderPieceSelect(); renderPartSelect(); renderLoopSelects(); renderPlaylist();
-  $('#editor').value = text;
-  showEditorStatus(errors);
+  if (!score.parts.some(p => p.notes.length)) return false;
+  stopAll(true);
+  if (song?.title) score.title = song.title;
+  if (srv) srv.markLoaded(song && /^\d+$/.test(song.id) ? song.id : null);
+  st.score = score; st.text = text; st.song = song || null;
+  st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1;
+  $('#speed').value = 100; $('#speed-v').textContent = '100%'; $('#transpose').value = 0;
+  renderPartSelect(); renderLoopSelects(); renderStudy();
   prepare();
   return errors;
 }
@@ -79,7 +80,8 @@ function prepare() {
   $('#overlay').hidden = false; $('#overlay-text').textContent = t('pressPlay');
   $('#hud-measure').textContent = `${st.loopA}/${sc.measures}`;
   $('#piece-title').textContent = sc.title;
-  $('#piece-sub').textContent = [sc.composer, `${Math.round(sc.tempo * st.speed)} bpm`, `${sc.timeSig[0]}/${sc.timeSig[1]}`].filter(Boolean).join(' · ');
+  $('#piece-sub').textContent = [sc.composer, `${Math.round(sc.tempo * st.speed)} bpm`, `${sc.timeSig[0]}/${sc.timeSig[1]}`, `${sc.measures} ${t('measure').toLowerCase()}s`].filter(Boolean).join(' · ');
+  $('#view-name').textContent = t(view === 'highway' ? 'highway' : view === 'staff' ? 'staff' : 'fall');
   $('#inst-title').textContent = inst.name[getLang()] || inst.name.pt;
   const outside = all.filter(n => n.midi < inst.lo || n.midi > inst.hi).length;
   setCoach(outside ? `${outside} nota(s) fora da extensão de ${inst.name.pt}. Ajuste a transposição em Ajustes.` : defaultCoach(), 'info');
@@ -91,10 +93,12 @@ function defaultCoach() {
 }
 
 // ---------- prática ----------
-function startPractice(listen = false) {
+function startPractice(listen = false, { from = null, loop = st.repeat, player = false } = {}) {
   audio();
   stopAll(true);
   if (!session) prepare();
+  session.pausedBeat = undefined;
+  st.playerListen = listen && player;
   judge.reset();
   st.mode = listen ? 'listen' : 'practice';
   const sc = st.score, inst = INSTRUMENTS[st.instId];
@@ -107,17 +111,17 @@ function startPractice(listen = false) {
     ...sc.parts.filter((p, i) => i !== st.partIdx).map(p => ({ voice: 'piano', notes: p.notes, shift: 0, gain: 0.45, muted: !st.accomp || st.wait }))
   ];
   transport.metronome = st.metronome && !st.wait;
-  transport.loop = st.repeat ? [session.sA, session.sB] : null;
+  transport.loop = loop ? [session.sA, session.sB] : null;
   session.bps = sc.tempo * st.speed / 60; judge.bps = session.bps;
   session.iter = 0; session.done = false;
   if (st.input === 'sim' && !listen) { session.sim = simulateStudent(session.targets, session.bps, 0.8, (Date.now() % 9973) + 1); session.simIdx = 0; }
-  if (st.wait) {
+  if (st.wait && !listen) {
     session.waitBeat = session.sA - mlen; session.lastT = performance.now();
     countIn(mlen);
-  } else transport.start(session.sA - mlen);
+  } else transport.start(listen ? (from ?? session.sA) : session.sA - mlen);
   $('#overlay').hidden = true;
   setPlayIcon(true);
-  if (st.input === 'mic') micStart(); else if (st.input === 'midi') midiStart();
+  if (!listen) { if (st.input === 'mic') micStart(); else if (st.input === 'midi') midiStart(); }
 }
 function countIn(mlen) {
   // no modo espera o metrônomo marca só a contagem
@@ -125,6 +129,7 @@ function countIn(mlen) {
   for (let k = 0; k < Math.round(mlen * st.score.timeSig[1] / 4); k++) synth.click(now + k * (4 / st.score.timeSig[1]) / bps, k === 0);
 }
 function stopAll(silent) {
+  if (st.mode === 'listen' && transport?.playing && session) session.pausedBeat = transport.now();
   if (transport) transport.stop();
   if (reviewSrc) { try { reviewSrc.stop(); } catch (e) { /* ok */ } reviewSrc = null; }
   st.mode = 'idle';
@@ -193,7 +198,12 @@ function frame() {
   const nxt = tg[ci + 1] || null;
   if (cur !== session.cur || session.flashUntil && nowMs > session.flashUntil) { updateNow(cur, nxt, null); session.flashUntil = 0; }
   // fim
-  if ((st.mode === 'practice' || st.mode === 'listen') && !st.repeat && beat > session.sB + 0.6) { if (st.mode === 'practice') finishPass(false); stopAll(); $('#overlay-text').textContent = st.mode === 'listen' ? t('pressPlay') : t('sessionDone'); }
+  if ((st.mode === 'practice' || st.mode === 'listen') && !(transport && transport.loop) && beat > session.sB + 0.6) {
+    const was = st.mode;
+    if (was === 'practice') finishPass(false);
+    stopAll();
+    if (was === 'listen') { session.pausedBeat = undefined; $('#overlay-text').textContent = t('pressPlay'); if (st.playerListen) libUI?.onListenEnd(); }
+  }
   if (st.mode === 'review' && beat > session.sB + 1) { stopAll(); }
   // medidor ao vivo e indicador
   if (st.mode === 'review' && session.reviewFrames) {
@@ -208,6 +218,7 @@ function frame() {
   else { stage.detected = null; if (INSTRUMENTS[st.instId].view === 'voice' && !micState.live) fing3d.setLivePitch(null); }
   if (INSTRUMENTS[st.instId].view === 'voice' && stage.detected && !micState.live) fing3d.setLivePitch(stage.detected.midi);
   const mi = st.score.measureStarts.filter(m => m <= beat + 1e-6).length || 1;
+  if (section !== 'praticar') return;
   $('#hud-measure').textContent = `${Math.max(1, mi)}/${st.score.measures}`;
   stage.draw(beat, session.bps, dt);
 }
@@ -228,8 +239,9 @@ function finishPass(repeating) {
   if (!days.includes(today)) { days.push(today); store.set('days', days.slice(-60)); }
   renderReport();
   if (srv) srv.savePractice({ titulo: st.score.title, instrumento: st.instId, compassos: `${st.loopA}–${st.loopB}`, andamento: st.speed, precisao: s.accuracy, estrelas: s.stars, pontos: s.score, xp: s.xp, detalhes: { perfect: s.perfect, good: s.good, wrong: s.wrong, miss: s.miss, avgCents: s.avgCents, avgDt: s.avgDt, byMeasure: s.byMeasure, espera: st.wait, andamento_bpm: Math.round(st.score.tempo * st.speed) } });
-  if (!repeating) { $$('.tab')[3].click(); }
-  setCoach(`${t('sessionDone')}: ${Math.round(s.accuracy * 100)}% · ${t('starsLine', { n: s.stars })}. ${worstMeasureTip(s)}`, s.stars >= 2 ? 'good' : 'info');
+  const line = `${t('sessionDone')}: ${Math.round(s.accuracy * 100)}% · ${t('starsLine', { n: s.stars })}.`;
+  setCoach(`${line} ${worstMeasureTip(s)}`, s.stars >= 2 ? 'good' : 'info');
+  if (!repeating) { $('#overlay-text').textContent = line; libUI?.toast(line, { label: t('seeProgress'), fn: () => go('progresso') }); }
 }
 function worstMeasureTip(s) {
   const arr = Object.entries(s.byMeasure).map(([m, v]) => [+m, v.ok / v.n]).sort((a, b) => a[1] - b[1]);
@@ -323,9 +335,15 @@ function keyBase() {
   return Math.floor((med - 2) / 12) * 12;
 }
 window.addEventListener('keydown', e => {
-  if (e.target.closest('input, textarea, select')) return;
+  if (e.target.closest('input, textarea, select, [contenteditable]') || document.querySelector('.modal-bg, .menu')) return;
   const k = e.key.toLowerCase();
-  if (k === ' ') { e.preventDefault(); togglePlay(); return; }
+  if (k === ' ') {
+    if (e.target.closest('button, a, summary')) return; // espaço ativa o botão em foco
+    e.preventDefault();
+    if (section === 'praticar') togglePlay(); else libUI?.togglePlayer();
+    return;
+  }
+  if (section !== 'praticar') return;
   if (k === 'z' || k === 'x') { keyState.oct = keyBase() + (k === 'z' ? -12 : 12); return; }
   if (!(k in KEYMAP) || keyState.down.has(k) || e.repeat || e.metaKey || e.ctrlKey) return;
   keyState.down.add(k);
@@ -405,13 +423,14 @@ function playlistTracks() {
 }
 function trackSecs(trk) { const [a, b] = measureRange(st.score, trk.a, trk.b); return (b - a) / (st.score.tempo * trk.speed / 60); }
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
-function renderPlaylist() {
+function renderStudy() {
+  if (!st.score) return;
   const list = playlistTracks();
-  $('#playlist').innerHTML = list.map((trk, i) => `<li class="trk${trk.phrase ? ' phrase' : ''}" data-i="${i}">
-    <button class="ic listen" data-i="${i}" aria-label="${esc(t('listen'))}"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg></button>
+  $('#playlist').innerHTML = list.map((trk, i) => `<li class="srow${trk.phrase ? ' phrase' : ''}">
+    <button class="ic listen" data-i="${i}" aria-label="${esc(t('listen'))}: ${esc(trk.title)}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg></button>
     <span class="tt"><b>${esc(trk.title)}</b><small>${fmt(trackSecs(trk))} · ${Math.round(st.score.tempo * trk.speed)} bpm</small></span>
-    <button class="ghost practice-trk" data-i="${i}">${esc(t('practiceThis'))}</button>
-    <button class="ghost wav" data-i="${i}">${esc(t('exportWav'))}</button></li>`).join('');
+    <button class="ghost sm practice-trk" data-i="${i}">${esc(t('practiceThis'))}</button>
+    <button class="ghost sm wav" data-i="${i}" aria-label="${esc(t('exportWav'))}: ${esc(trk.title)}">WAV</button></li>`).join('');
 }
 function applyTrack(trk, listen) {
   st.loopA = trk.a; st.loopB = trk.b; st.speed = trk.speed;
@@ -421,7 +440,7 @@ function applyTrack(trk, listen) {
   if (listen) {
     const keepGuide = st.guide, keepAcc = st.accomp, keepMet = st.metronome;
     st.guide = trk.mode !== 'along'; st.accomp = trk.mode !== 'melody'; st.metronome = trk.mode === 'along';
-    startPractice(true);
+    startPractice(true, { loop: st.repeat });
     st.guide = keepGuide; st.accomp = keepAcc; st.metronome = keepMet;
   } else startPractice(false);
 }
@@ -438,67 +457,6 @@ async function exportTrack(trk) {
   } catch (e) { /* tenta link */ }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click(); a.remove();
   setCoach('Áudio gerado: ' + filename, 'good');
-}
-
-// ---------- importação ----------
-async function handleFile(file) {
-  if (!file) return;
-  const name = file.name.toLowerCase();
-  st.file = file;
-  if (srv) srv.markLoaded(null);
-  setImportStatus(`${file.name} · ${(file.size / 1024).toFixed(0)} KB`);
-  try {
-    if (name.endsWith('.mxl')) { const sc = await parseMXL(await file.arrayBuffer()); fromScore(sc); }
-    else if (name.endsWith('.musicxml') || name.endsWith('.xml')) { fromScore(parseMusicXML(await file.text())); }
-    else if (name.endsWith('.mid') || name.endsWith('.midi')) { fromScore(parseMIDI(await file.arrayBuffer())); }
-    else if (name.endsWith('.pdf') || file.type === 'application/pdf') {
-      setImportStatus('Renderizando páginas do PDF…');
-      const r = await pdfToImages(file, { onPage: (i, n) => setImportStatus(`Página ${i} de ${n} renderizada`) });
-      showPages(r.pages, r.total);
-    } else if (/\.(png|jpe?g|webp)$/.test(name) || file.type.startsWith('image/')) {
-      showPages((await imageFileToPage(file)).pages, 1);
-    } else if (/\.(txt|tocata)$/.test(name)) { const errs = loadText(await file.text(), 'import'); showEditorStatus(errs); }
-    else setImportStatus('Formato não reconhecido.');
-  } catch (e) { setImportStatus('Erro: ' + e.message); }
-}
-function fromScore(sc) {
-  const text = toTocata(sc);
-  const errs = loadText(text, 'import');
-  setImportStatus(`${sc.title}: ${sc.parts.length} parte(s), ${sc.measures} compassos.`);
-  showEditorStatus(errs);
-}
-function showPages(pages, total) {
-  st.pages = pages;
-  $('#pages').innerHTML = pages.map((p, i) => `<figure><img src="${p.url}" alt="Página ${i + 1}"><figcaption>Página ${i + 1}</figcaption></figure>`).join('') + (total > pages.length ? `<p class="muted">Mostrando ${pages.length} de ${total} páginas.</p>` : '');
-  $('#review').classList.add('has-pages');
-  setImportStatus(`${pages.length} página(s) pronta(s). Toque em "${t('readAI')}".`);
-  refreshOMRButton();
-}
-async function refreshOMRButton() {
-  if (!st.provider) st.provider = await detectOMR();
-  const b = $('#btn-omr');
-  b.disabled = !st.pages.length || !st.provider;
-  $('#omr-note').textContent = st.provider ? (st.provider.kind === 'artifact' ? 'Leitura por IA (Claude) disponível.' : 'Leitura no servidor Tocata disponível.') : t('noAI');
-}
-async function runOMR() {
-  const b = $('#btn-omr'); b.disabled = true;
-  try {
-    const res = await transcribePages(st.provider, st.pages, { file: st.file, onProgress: (p, msg) => setImportStatus(msg) });
-    let text = res.text;
-    if (res.format === 'musicxml') text = toTocata(parseMusicXML(text));
-    $('#editor').value = text;
-    const { errors } = parseTocata(text);
-    showEditorStatus(errors);
-    setImportStatus('Leitura concluída. Confira compasso por compasso e toque em "' + t('apply') + '".');
-  } catch (e) {
-    setImportStatus('Falha na leitura: ' + (e.message || e.code || e));
-  } finally { b.disabled = false; }
-}
-function setImportStatus(s) { $('#import-status').textContent = s; }
-function showEditorStatus(errors) {
-  const el = $('#editor-errors');
-  if (!errors || !errors.length) { el.innerHTML = '<li class="ok">Nenhum problema encontrado.</li>'; return; }
-  el.innerHTML = errors.slice(0, 8).map(e => `<li>${esc(e)}</li>`).join('') + (errors.length > 8 ? `<li>… e mais ${errors.length - 8}</li>` : '');
 }
 
 // ---------- análise de gravação ----------
@@ -570,11 +528,6 @@ function renderReport() {
 }
 
 // ---------- interface ----------
-function renderPieceSelect() {
-  const sel = $('#piece');
-  sel.innerHTML = DEMOS.map(d => `<option value="${d.id}">${esc(d.title)}</option>`).join('') + (st.pieceId === 'import' ? `<option value="import">${esc(st.score.title)} (importada)</option>` : '');
-  sel.value = st.pieceId;
-}
 function renderPartSelect() {
   const sel = $('#part');
   sel.innerHTML = st.score.parts.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
@@ -598,7 +551,8 @@ function renderFlags() {
 }
 function relang(l) {
   setLang(l); store.set('lang', l);
-  applyI18n(); renderFlags(); renderInstSelect(); renderPlaylist(); renderReport();
+  applyI18n(); renderFlags(); renderInstSelect(); renderStudy(); renderReport(); libUI?.relang();
+  if (session && st.mode === 'idle') prepare();
   if (session) { $('#inst-title').textContent = INSTRUMENTS[st.instId].name[l] || INSTRUMENTS[st.instId].name.pt; updateNow(session.cur, session.targets[(session.cur?.idx ?? -1) + 1], null, true); }
   $('#overlay-text').textContent = t('pressPlay');
 }
@@ -606,9 +560,8 @@ function relang(l) {
 function bind() {
   $('#btn-play').addEventListener('click', togglePlay);
   $('#btn-restart').addEventListener('click', () => { stopAll(true); prepare(); startPractice(false); });
-  $('#piece').addEventListener('change', e => { const d = DEMOS.find(x => x.id === e.target.value); if (d) loadText(d.text, d.id); });
   $('#inst').addEventListener('change', e => { st.instId = e.target.value; store.set('inst', st.instId); stopAll(true); const iv = INSTRUMENTS[st.instId]; if (st.view === 'highway' && !iv.strings) setView('fall'); else if (iv.strings && st.view === 'fall' && iv.view === 'frets') setView('highway'); else prepare(); });
-  $('#part').addEventListener('change', e => { st.partIdx = +e.target.value; stopAll(true); renderPlaylist(); prepare(); });
+  $('#part').addEventListener('change', e => { st.partIdx = +e.target.value; stopAll(true); renderStudy(); prepare(); });
   $('#speed').addEventListener('input', e => { st.speed = +e.target.value / 100; $('#speed-v').textContent = e.target.value + '%'; });
   $('#speed').addEventListener('change', () => { const was = st.mode === 'practice'; stopAll(true); prepare(); if (was) startPractice(false); });
   $('#loop-a').addEventListener('change', e => { st.loopA = +e.target.value; if (st.loopB < st.loopA) { st.loopB = st.loopA; $('#loop-b').value = st.loopB; } stopAll(true); prepare(); });
@@ -625,18 +578,16 @@ function bind() {
     if (st.input === 'mic') { audio(); if (await micStart()) { st.guide = false; $('#guide').checked = false; } }
     if (st.input === 'midi') midiStart();
     $('#keys-help').hidden = st.input !== 'keys';
+    $('#lat-ctl').hidden = st.input !== 'mic';
   });
   $('#latency').addEventListener('input', e => { st.latency = +e.target.value; $('#latency-v').textContent = st.latency; store.set('latency', st.latency); });
   $('#a4').addEventListener('change', e => { st.a4 = Math.max(415, Math.min(466, +e.target.value || 440)); if (synth) synth.a4 = st.a4; });
   $('#names').addEventListener('change', e => { st.names = e.target.value; store.set('names', st.names); prepare(); });
   $('#transpose').addEventListener('change', e => { st.transpose = Math.max(-24, Math.min(24, parseInt(e.target.value, 10) || 0)); stopAll(true); prepare(); });
   $('#flags').addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) relang(b.dataset.lang); });
-  // abas
-  $$('.tab').forEach((b, i) => b.addEventListener('click', () => {
-    $$('.tab').forEach(x => x.setAttribute('aria-selected', x === b ? 'true' : 'false'));
-    $$('.panel').forEach((p, j) => { p.hidden = j !== i; });
-  }));
-  // playlist
+  // seções
+  $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-sec]'); if (b) go(b.dataset.sec); });
+  // faixas de estudo
   $('#playlist').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     const trk = playlistTracks()[+b.dataset.i];
@@ -644,22 +595,11 @@ function bind() {
     else if (b.classList.contains('practice-trk')) applyTrack(trk, false);
     else if (b.classList.contains('wav')) exportTrack(trk);
   });
-  // importação
-  const dz = $('#drop');
-  dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
-  dz.addEventListener('dragleave', () => dz.classList.remove('over'));
-  dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); handleFile(e.dataTransfer.files[0]); });
-  $('#file').addEventListener('change', e => handleFile(e.target.files[0]));
-  $('#btn-omr').addEventListener('click', runOMR);
-  $('#demos').addEventListener('click', e => { const b = e.target.closest('[data-demo]'); if (!b) return; const d = DEMOS.find(x => x.id === b.dataset.demo); loadText(d.text, d.id); setImportStatus(`${d.title} carregada.`); });
-  let deb = null;
-  $('#editor').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => showEditorStatus(parseTocata($('#editor').value).errors), 300); });
-  $('#btn-apply').addEventListener('click', () => { const errs = loadText($('#editor').value, st.pieceId === 'import' || st.file ? 'import' : st.pieceId); if (errs.length) showEditorStatus(errs); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   // gravação
   $('#rec-file').addEventListener('change', e => analyseRecording(e.target.files[0]));
   $('#btn-review').addEventListener('click', startReview);
   // relatório: compasso → loop
-  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; $('#speed-v').textContent = '75%'; renderLoopSelects(); prepare(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; $('#speed-v').textContent = '75%'; renderLoopSelects(); prepare(); go('praticar'); });
 }
 function setView(v) {
   st.view = v;
@@ -667,22 +607,75 @@ function setView(v) {
   stopAll(true); prepare();
 }
 
+// ---------- seções ----------
+function go(name, { focus = true } = {}) {
+  if (!document.getElementById('sec-' + name)) name = 'biblioteca';
+  section = name;
+  $$('.sec').forEach(x => { x.hidden = x.id !== 'sec-' + name; });
+  $$('#nav [data-sec]').forEach(b => b.setAttribute('aria-current', b.dataset.sec === name ? 'page' : 'false'));
+  if (name === 'progresso') renderReport();
+  if (name === 'praticar' && !st.score) loadDemo();
+  window.scrollTo({ top: 0 });
+  if (focus) $('#sec-' + name)?.focus({ preventScroll: true });
+  hooks.section.forEach(fn => fn(name));
+}
+const hooks = { section: [] };
+function loadDemo() { const d = DEMOS[0]; loadSong({ id: DEMO + d.id, title: d.title, composer: d.composer, kind: 'demo' }, d.text); }
+
+// interface usada pela Biblioteca (player) e pelo modo servidor
+const app = {
+  store, t, go,
+  on(ev, fn) { (hooks[ev] ||= []).push(fn); },
+  hasScore: () => !!st.score,
+  currentSongId: () => st.song?.id || null,
+  getState: () => st,
+  loadSong,
+  mode: () => st.mode,
+  listen(from = 0) {
+    if (!st.score) return;
+    const full = st.loopA === 1 && st.loopB === st.score.measures && st.speed === 1;
+    const resume = from === 'resume' && session?.pausedBeat != null && full ? session.pausedBeat : null;
+    if (!full) { st.loopA = 1; st.loopB = st.score.measures; st.speed = 1; $('#speed').value = 100; $('#speed-v').textContent = '100%'; renderLoopSelects(); prepare(); }
+    else if (!session) prepare();
+    const f = typeof from === 'number' ? from : 0;
+    startPractice(true, { from: resume ?? (session.sA + f * (session.sB - session.sA)), loop: false, player: true });
+  },
+  pause() { if (st.mode === 'listen') stopAll(true); },
+  stop() { stopAll(true); if (session) session.pausedBeat = undefined; },
+  progress() {
+    if (!session || !st.score) return null;
+    const total = (session.sB - session.sA) / session.bps;
+    let beat = st.mode === 'idle' ? (session.pausedBeat ?? session.sA) : currentBeat();
+    const cur = Math.max(0, Math.min(total, (beat - session.sA) / session.bps));
+    return { frac: total ? cur / total : 0, cur, total };
+  },
+  seek(f) { if (st.mode === 'listen' && transport) transport.seek(session.sA + f * (session.sB - session.sA)); },
+  seekIdle(f) { if (session) session.pausedBeat = session.sA + f * (session.sB - session.sA); },
+  exportWav() { if (st.score) exportTrack(playlistTracks()[0]); },
+  setCoach,
+  refreshOMR: () => libUI?.refreshProvider()
+};
+
 function boot() {
   setLang(store.get('lang', 'pt'));
   stage = new Stage($('#stage'));
   fing3d = new Fingering3D($('#three'));
   renderFlags(); renderInstSelect(); applyI18n(); bind();
   $('#level').value = st.level; $('#names').value = st.names; $('#latency').value = st.latency; $('#latency-v').textContent = st.latency;
-  $('#demos').innerHTML = DEMOS.map(d => `<button class="ghost" data-demo="${d.id}"><b>${esc(d.title)}</b><small>${esc(d.composer)}</small></button>`).join('');
-  const d = DEMOS[0];
   if (INSTRUMENTS[st.instId].view === 'frets') st.view = 'highway';
   $$('[name=view]').forEach(r => { r.checked = r.value === st.view; });
-  loadText(d.text, d.id);
+  loadDemo();
   renderReport();
   requestAnimationFrame(frame);
-  setTimeout(() => refreshOMRButton(), 1200);
-  initServer({ loadText: (tx, id) => loadText(tx, id), getState: () => st, setCoach, refreshOMR: () => { st.provider = null; refreshOMRButton(); } }).then(s => { srv = s; });
-  $('#keys-help').hidden = true;
+  $('#keys-help').hidden = true; $('#lat-ctl').hidden = true;
+  libUI = createLibraryUI(app);
+  go('biblioteca', { focus: false });
+  initServer(app).then(s => {
+    srv = s;
+    if (!s) return libUI.start(new LocalLibrary());
+    if (s.user) return libUI.start(new ServerLibrary());
+    s.onLogin = () => libUI.start(new ServerLibrary());
+  });
   document.body.classList.add('ready');
 }
 boot();

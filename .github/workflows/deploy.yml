@@ -47,7 +47,7 @@ jobs:
         run: node tests/music.test.mjs
       - name: Testes de API
         run: |
-          DATA_DIR=$RUNNER_TEMP/td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false node server.js > $RUNNER_TEMP/srv.log 2>&1 &
+          DATA_DIR=$RUNNER_TEMP/td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js > $RUNNER_TEMP/srv.log 2>&1 &
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:3999/healthz >/dev/null 2>&1 && break; sleep 0.5; done
           node tests/api.test.js || (cat $RUNNER_TEMP/srv.log; exit 1)
 

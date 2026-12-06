@@ -12,8 +12,8 @@ check:          ## sintaxe do servidor, testes e scripts
 	@bash -n deploy/setup-vps.sh && bash -n deploy/remote-deploy.sh && bash -n deploy/bootstrap-vps.sh && bash -n deploy/atualizar.sh && sh -n deploy/backup.sh && echo "check ok"
 test-music:     ## parser, juiz, dedilhados (12)
 	node tests/music.test.mjs
-test-api:       ## API, RBAC e LGPD (28) contra um servidor temporário
-	@rm -rf /tmp/tocata-td && (DATA_DIR=/tmp/tocata-td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false node server.js >/tmp/tocata-test.log 2>&1 & echo $$! > /tmp/tocata-test.pid); sleep 1.5
+test-api:       ## API, RBAC, LGPD, importações e playlists contra um servidor temporário (IA simulada)
+	@rm -rf /tmp/tocata-td && (DATA_DIR=/tmp/tocata-td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js >/tmp/tocata-test.log 2>&1 & echo $$! > /tmp/tocata-test.pid); sleep 1.5
 	@node tests/api.test.js; R=$$?; kill `cat /tmp/tocata-test.pid`; exit $$R
 test: check test-music test-api
 zip:            ## pacote para envio

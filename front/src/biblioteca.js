@@ -1,0 +1,595 @@
+// Tocata — Biblioteca: anexar partituras (transcrição automática; um PDF pode virar várias músicas), lista de músicas
+// em estilo playlist (Deezer/SoundCloud), playlists do usuário, revisão da transcrição e o player fixo.
+import { parseTocata, splitPieces, toTocata } from './music.js';
+import { parseMusicXML, parseMXL, parseMIDI } from './importers.js';
+import { pdfToImages, imageFileToPage, detectOMR, transcribePages } from './omr.js';
+import { DEMO } from './library.js';
+import { coverSVG, mosaic, waveSVG } from './covers.js';
+import { t } from './i18n.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = s => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const ICON = {
+  play: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>',
+  more: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" fill="var(--good)"/></svg>',
+  err: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 1 21h22zm1 15h-2v-2h2zm0-4h-2V9h2z" fill="var(--bad)"/></svg>'
+};
+const FIXED = ['all', 'class', 'demos'];
+
+export function createLibraryUI(app) {
+  const L = { lib: null, songs: new Map(), texts: new Map(), playlists: [], view: 'all', q: '', jobs: new Map(), pages: new Map(), queue: [], qi: -1, shuffle: false, repeat: 'off', provider: undefined, currentId: null, seeking: false, seq: 0 };
+
+  // ---------- dados ----------
+  const byKind = k => [...L.songs.values()].filter(s => s.kind === k);
+  const userPl = id => L.playlists.find(p => p.id === id);
+  function viewSongs(view = L.view, q = L.q) {
+    let arr;
+    if (view === 'all') arr = byKind('mine');
+    else if (view === 'class') arr = byKind('class');
+    else if (view === 'demos') arr = byKind('demo');
+    else arr = (userPl(view)?.items || []).map(id => L.songs.get(id)).filter(Boolean);
+    const nq = norm(q).trim();
+    return nq ? arr.filter(s => norm(`${s.title} ${s.composer} ${s.origin}`).includes(nq)) : arr;
+  }
+  const viewName = v => v === 'all' ? t('myMusic') : v === 'class' ? t('classMusic') : v === 'demos' ? t('exPlaylist') : (userPl(v)?.name || '');
+  const validView = v => (v === 'class' ? byKind('class').length > 0 : FIXED.includes(v)) || !!userPl(v);
+  async function getText(id) {
+    const s = L.songs.get(id);
+    if (s?.text) return s.text;
+    if (!L.texts.has(id)) L.texts.set(id, await L.lib.getText(id));
+    return L.texts.get(id);
+  }
+  async function refresh() {
+    const { songs, playlists } = await L.lib.list();
+    L.songs = new Map(songs.map(s => [s.id, s]));
+    L.playlists = playlists;
+    if (!validView(L.view)) L.view = byKind('mine').length ? 'all' : 'demos';
+    renderAll();
+  }
+
+  // ---------- desenho ----------
+  function renderAll() { renderSide(); renderHead(); renderTracks(); renderJobs(); renderPlayerSong(); }
+  function renderSide() {
+    const entries = [['all', byKind('mine')], ...(byKind('class').length ? [['class', byKind('class')]] : []), ['demos', byKind('demo')], ...L.playlists.map(p => [p.id, viewSongs(p.id, '')])];
+    $('#pl-list').innerHTML = entries.map(([id, songs]) => {
+      const mz = mosaic(songs);
+      return `<li><button data-view="${esc(id)}" aria-current="${id === L.view}"><span class="pl-ico${mz.one ? ' one' : ''}" aria-hidden="true">${mz.html}</span><span><b>${esc(viewName(id))}</b><small>${esc(t('nSongs', { n: songs.length }))}</small></span></button></li>`;
+    }).join('');
+  }
+  function renderHead() {
+    const all = viewSongs(L.view, '');
+    const mz = mosaic(all);
+    const cv = $('#pl-cover'); cv.className = 'pl-cover' + (mz.one ? ' one' : ''); cv.innerHTML = mz.html;
+    $('#pl-kind').textContent = FIXED.includes(L.view) ? t('kindLibrary') : t('kindPlaylist');
+    $('#pl-name').textContent = viewName(L.view);
+    const secs = all.reduce((a, s) => a + (s.summary?.secs || 0), 0);
+    $('#pl-meta').textContent = !all.length ? t('nSongs', { n: 0 }) : `${t('nSongs', { n: all.length })} · ${secs >= 3600 ? Math.floor(secs / 3600) + ' h ' + Math.round((secs % 3600) / 60) + ' min' : Math.max(1, Math.round(secs / 60)) + ' min'}`;
+    $('#pl-play').disabled = !all.length; $('#pl-shuffle').disabled = !all.length;
+    $('#pl-more').hidden = !userPl(L.view);
+    $('#q').placeholder = t('searchPh');
+  }
+  function chipsOf(s) {
+    const c = [];
+    if (s.review > 0) c.push(`<span class="chip warn">${esc(t('needsReview'))}</span>`);
+    if (s.kind === 'demo') c.push(`<span class="chip">${esc(t('demoChip'))}</span>`);
+    if (s.kind === 'class' && s.classe) c.push(`<span class="chip">${esc(s.classe)}</span>`);
+    if (s.origin) c.push(`<span class="chip">${esc(s.origin)}${s.pages ? ' · ' + esc(t('pageShort', { p: s.pages })) : ''}</span>`);
+    return c.join('');
+  }
+  function renderTracks(fresh = []) {
+    const list = viewSongs();
+    const el = $('#tracks');
+    el.setAttribute('aria-label', viewName(L.view));
+    el.innerHTML = list.map((s, i) => `<li class="trk${fresh.includes(s.id) ? ' fresh' : ''}" data-id="${esc(s.id)}" aria-current="${s.id === L.currentId}">
+      <span class="t-num"><span class="n">${i + 1}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><button class="t-play" aria-label="${esc(t('playX', { t: s.title }))}">${ICON.play}</button></span>
+      ${coverSVG(s)}
+      <span class="t-main"><button class="t-title">${esc(s.title)}</button><span class="t-sub">${chipsOf(s)}${esc(s.composer || '')}</span></span>
+      <button class="wave" tabindex="-1" aria-label="${esc(t('seekX', { t: s.title }))}"><span class="w0">${waveSVG(s.summary?.contour)}</span><span class="w1">${waveSVG(s.summary?.contour)}</span></button>
+      <span class="t-dur">${s.summary ? fmt(s.summary.secs) : '–'}</span>
+      <span class="t-acts"><button class="ghost sm t-prac">${esc(t('practiceThis'))}</button><button class="ic-sm t-more" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(t('moreFor', { t: s.title }))}">${ICON.more}</button></span></li>`).join('');
+    const empty = $('#tracks-empty');
+    empty.hidden = list.length > 0;
+    empty.textContent = L.q ? t('emptySearch') : L.view === 'all' ? t('emptyMine') : t('emptyPl');
+    $('.thead').hidden = !list.length;
+    tick(true);
+  }
+  function renderJobs() {
+    $('#jobs').innerHTML = [...L.jobs.values()].map(j => {
+      const icon = j.state === 'err' ? ICON.err : j.state === 'ok' ? ICON.ok : '<span class="spin" aria-hidden="true"></span>';
+      const bar = j.state === 'run' ? `<div class="prog${j.prog == null ? ' ind' : ''}" role="progressbar" aria-label="${esc(t('transcribing', { f: j.name }))}"${j.prog != null ? ` aria-valuenow="${Math.round(j.prog * 100)}" aria-valuemin="0" aria-valuemax="100"` : ''}><i style="width:${j.prog == null ? 35 : Math.round(j.prog * 100)}%"></i></div>` : '';
+      const acts = j.state === 'err' ? `${j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.file ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t('dismiss'))}</button>` : '';
+      return `<li class="job ${j.state}">${icon}<div><b>${esc(t('transcribing', { f: j.name }))}</b><small>${esc(j.msg || '')}</small>${bar}</div><div class="row">${acts}</div></li>`;
+    }).join('');
+  }
+  function renderPlayerSong() {
+    const s = L.songs.get(L.currentId);
+    $('#pb-cover').innerHTML = coverSVG(s || { title: 'Tocata' });
+    $('#ph-cover').innerHTML = coverSVG(s || { title: 'Tocata' });
+    $('#pb-title').textContent = s ? s.title : t('noSong');
+    $('#pb-sub').textContent = s ? [s.composer, s.origin].filter(Boolean).join(' · ') : '';
+    $('#pb-practice').disabled = !s;
+  }
+  // atualização contínua do player e da onda da música atual
+  let lastMode = null, lastFrac = -1;
+  function tick(force) {
+    const p = app.progress(), mode = app.mode();
+    if (force || mode !== lastMode) {
+      lastMode = mode;
+      const playing = mode === 'listen' || mode === 'practice' || mode === 'review';
+      $('#pb-play').innerHTML = playing ? ICON.pause.replace(/20/g, '24') : ICON.play.replace(/20/g, '24');
+      $('#pb-play').setAttribute('aria-label', playing ? t('pause') : t('play'));
+      const lbl = mode === 'practice' ? t('modePractice') : mode === 'review' ? t('modeReview') : '';
+      $('#pb-mode').hidden = !lbl; $('#pb-mode').textContent = lbl;
+      document.querySelectorAll('.trk').forEach(li => {
+        const cur = li.dataset.id === L.currentId;
+        li.setAttribute('aria-current', String(cur));
+        li.classList.toggle('playing', cur && mode === 'listen');
+        const s = L.songs.get(li.dataset.id), b = li.querySelector('.t-play');
+        b.innerHTML = cur && mode === 'listen' ? ICON.pause : ICON.play;
+        b.setAttribute('aria-label', t(cur && mode === 'listen' ? 'pauseX' : 'playX', { t: s?.title || '' }));
+      });
+    }
+    if (!p) return;
+    if (!L.seeking) {
+      $('#pb-pos').value = Math.round(p.frac * 1000);
+      $('#pb-cur').textContent = fmt(p.cur);
+    }
+    $('#pb-dur').textContent = fmt(p.total);
+    $('#pb-pos').setAttribute('aria-valuetext', `${fmt(L.seeking ? p.total * $('#pb-pos').value / 1000 : p.cur)} / ${fmt(p.total)}`);
+    if (force || Math.abs(p.frac - lastFrac) > 0.002) {
+      lastFrac = p.frac;
+      document.querySelectorAll('.trk .w1').forEach(w => { w.style.width = w.closest('.trk').dataset.id === L.currentId ? (p.frac * 100).toFixed(1) + '%' : '0'; });
+    }
+  }
+
+  // ---------- tocar ----------
+  async function loadSong(id) {
+    const s = L.songs.get(id);
+    if (!s) return false;
+    if (L.currentId === id && app.hasScore()) return true;
+    const text = await getText(id);
+    const errs = app.loadSong(s, text);
+    if (errs === false) return false;
+    L.currentId = id;
+    app.store.set('lastSong', id);
+    renderPlayerSong(); tick(true);
+    return true;
+  }
+  function setQueue(firstId, view = L.view) {
+    let ids = viewSongs(view).map(s => s.id);
+    if (!ids.includes(firstId)) ids = [firstId, ...ids];
+    if (L.shuffle) { const rest = ids.filter(x => x !== firstId); for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; } ids = [firstId, ...rest]; }
+    L.queue = ids; L.qi = ids.indexOf(firstId);
+  }
+  async function playSong(id, { from = 0, queue = true } = {}) {
+    if (queue) setQueue(id);
+    if (!await loadSong(id)) return;
+    app.listen(from);
+    tick(true);
+  }
+  async function togglePlaySong(id) {
+    if (id === L.currentId && app.mode() === 'listen') { app.pause(); tick(true); return; }
+    if (id === L.currentId && app.mode() === 'idle' && app.hasScore()) { if (!L.queue.includes(id)) setQueue(id); app.listen('resume'); tick(true); return; }
+    playSong(id);
+  }
+  async function next(auto = false) {
+    if (!L.currentId) return;
+    if (!L.queue.length || L.queue[L.qi] !== L.currentId) setQueue(L.currentId);
+    if (auto && L.repeat === 'one') return playSong(L.currentId, { queue: false });
+    let i = L.qi + 1;
+    if (i >= L.queue.length) { if (L.repeat === 'all' || !auto) i = 0; else { tick(true); return; } }
+    L.qi = i;
+    await playSong(L.queue[i], { queue: false });
+  }
+  async function prev() {
+    const p = app.progress();
+    if (p && p.cur > 3) { app.listen(0); return; }
+    if (!L.currentId) return;
+    if (!L.queue.length || L.queue[L.qi] !== L.currentId) setQueue(L.currentId);
+    L.qi = (L.qi - 1 + L.queue.length) % L.queue.length;
+    await playSong(L.queue[L.qi], { queue: false });
+  }
+  function togglePlayer() {
+    const m = app.mode();
+    if (m === 'listen') app.pause();
+    else if (m === 'practice' || m === 'review') app.stop();
+    else if (L.currentId) { if (!L.queue.length) setQueue(L.currentId); app.listen('resume'); }
+    else { const f = viewSongs()[0]; if (f) playSong(f.id); }
+    tick(true);
+  }
+  async function practiceSong(id) {
+    if (!id || !await loadSong(id)) return;
+    app.stop();
+    app.go('praticar');
+  }
+  function playNextInQueue(id) {
+    if (!L.currentId) return playSong(id);
+    if (!L.queue.length) setQueue(L.currentId);
+    L.queue = L.queue.filter(x => x !== id);
+    L.qi = L.queue.indexOf(L.currentId);
+    L.queue.splice(L.qi + 1, 0, id);
+    toast(t('playNext') + ': ' + (L.songs.get(id)?.title || ''));
+  }
+
+  // ---------- importação: tudo que é anexado é transcrito e entra na lista ----------
+  async function provider() {
+    if (L.provider === undefined) L.provider = await detectOMR();
+    return L.provider;
+  }
+  async function refreshProvider() {
+    L.provider = undefined;
+    const p = await provider();
+    $('#omr-note').textContent = p ? (p.kind === 'server' ? t('aiServer') : t('aiArtifact')) : t('noAI');
+  }
+  function importFiles(files) { for (const f of files) importFile(f); }
+  async function importFile(file) {
+    const key = 'j' + (++L.seq) + Date.now().toString(36);
+    const job = { key, name: file.name, state: 'run', msg: '', prog: null, file };
+    L.jobs.set(key, job); renderJobs();
+    const name = file.name.toLowerCase(), base = file.name.replace(/\.[^.]+$/, '') || 'Partitura';
+    const set = (msg, prog) => { job.msg = msg; job.prog = prog; renderJobs(); };
+    try {
+      if (/\.mxl$/.test(name)) return done(job, [await addScore(await parseMXL(await file.arrayBuffer()), file.name, base)]);
+      if (/\.(musicxml|xml)$/.test(name)) return done(job, [await addScore(parseMusicXML(await file.text()), file.name, base)]);
+      if (/\.midi?$/.test(name)) return done(job, [await addScore(parseMIDI(await file.arrayBuffer()), file.name, base)]);
+      if (/\.(txt|tocata)$/.test(name)) return done(job, await addPieces(splitPieces(await file.text(), { fallbackTitle: base }), file.name, key));
+      const isPdf = name.endsWith('.pdf') || file.type === 'application/pdf';
+      if (!isPdf && !/\.(png|jpe?g|webp)$/.test(name) && !file.type.startsWith('image/')) throw new Error(t('dropSub'));
+      const prov = await provider();
+      if (prov?.kind === 'server') {
+        set(t('queued', { n: 1 }), null);
+        const r = await L.lib.startImport(file);
+        job.serverId = r.id;
+        return pollServer(job, Date.now());
+      }
+      set(t('rendering', { i: 0, n: '…' }), 0);
+      const r = isPdf ? await pdfToImages(file, { onPage: (i, n) => set(t('rendering', { i, n }), 0.12 * i / n) }) : await imageFileToPage(file);
+      L.pages.set(key, r.pages);
+      if (!prov) { job.state = 'err'; job.manual = true; job.file = null; set(t('noAI'), null); return; }
+      const pieces = await transcribePages(prov, r.pages, { fallbackTitle: base, onProgress: (f, i, n) => set(t('readingPage', { i, n }), 0.12 + 0.88 * f) });
+      if (!pieces.length) throw new Error('nenhuma nota encontrada');
+      done(job, await addPieces(pieces, file.name, key));
+    } catch (e) {
+      job.state = 'err'; job.manual = L.pages.has(key); set(t('importFailed', { e: e.message || String(e) }), null);
+    }
+  }
+  async function addScore(sc, origin, base) {
+    return L.lib.add({ title: sc.title && sc.title !== 'Sem título' ? sc.title : base, composer: sc.composer || '', text: toTocata(sc), origin });
+  }
+  async function addPieces(pieces, origin, importKey) {
+    const out = [];
+    for (const pc of pieces) {
+      try { out.push(await L.lib.add({ title: pc.title, text: pc.text, origin, pages: pc.pages, importId: importKey })); } catch (e) { /* peça sem notas: ignora */ }
+    }
+    if (!out.length) throw new Error('nenhuma nota encontrada');
+    return out;
+  }
+  async function pollServer(job, t0) {
+    for (;;) {
+      let st;
+      try { st = await L.lib.importStatus(job.serverId); } catch (e) { job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return; }
+      if (st.status === 'concluida') {
+        await refresh();
+        return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
+      }
+      if (st.status === 'erro') { job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); renderJobs(); return; }
+      job.msg = st.status === 'na_fila' && st.posicao_na_fila > 1 ? t('queued', { n: st.posicao_na_fila }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) });
+      job.prog = null; renderJobs();
+      await sleep(2500);
+    }
+  }
+  async function done(job, added, aviso) {
+    L.jobs.delete(job.key);
+    if (L.lib.kind === 'local' || !job.serverId) await refresh(); else renderAll();
+    if (L.view !== 'all') { L.view = 'all'; L.q = ''; $('#q').value = ''; }
+    renderSide(); renderHead(); renderTracks(added.map(s => s.id)); renderJobs();
+    const msg = t('added', { n: added.length, f: job.name }) + (aviso ? ' ' + aviso : '');
+    announce(msg + ': ' + added.map(s => s.title).join(', '));
+    toast(msg, added.length ? { label: t('play'), fn: () => playSong(added[0].id) } : null);
+    if (added.length && app.mode() === 'idle' && (!L.currentId || L.currentId.startsWith(DEMO))) await loadSong(added[0].id);
+  }
+  async function resumeServerJobs() {
+    if (L.lib.kind !== 'server') return;
+    try {
+      for (const imp of await L.lib.pendingImports()) {
+        const key = 's' + imp.id;
+        if (L.jobs.has(key)) continue;
+        const job = { key, name: imp.arquivo, state: 'run', msg: '', prog: null, serverId: imp.id };
+        L.jobs.set(key, job); renderJobs();
+        pollServer(job, Date.parse(imp.criado_em) || Date.now());
+      }
+    } catch (e) { /* sem importações */ }
+  }
+
+  // ---------- revisão da transcrição (páginas do original ao lado do texto) ----------
+  function rangeOf(pages) {
+    const nums = String(pages || '').match(/\d+/g)?.map(Number) || [];
+    return nums.length ? [Math.min(...nums), Math.max(...nums)] : [1, Infinity];
+  }
+  async function pagesFor(s) {
+    const [a, b] = rangeOf(s.pages);
+    const cached = s.importId && L.pages.get(String(s.importId));
+    if (cached) { const f = cached.filter(p => p.page >= a && p.page <= b); return f.length ? f : cached; }
+    if (L.lib.kind === 'server' && s.importId) {
+      const r = await fetch(L.lib.originalUrl(s.importId), { credentials: 'same-origin' });
+      if (!r.ok) return [];
+      const blob = await r.blob();
+      if (blob.type === 'application/pdf') return (await pdfToImages(await blob.arrayBuffer(), { first: a, last: b, maxPages: 12 })).pages;
+      return [{ url: URL.createObjectURL(blob), page: 1 }];
+    }
+    return [];
+  }
+  function editorErrors(text) {
+    const ps = splitPieces(text);
+    if (ps.length <= 1) return parseTocata(text).errors;
+    return ps.flatMap(p => parseTocata(p.text).errors.map(e => `${p.title}: ${e}`));
+  }
+  function openEditor({ heading, text, pages, saveLabel, onSave }) {
+    const m = modal(`<h2>${esc(heading)}</h2>
+      <div class="rv"><div class="rv-pages" aria-label="${esc(t('origPages'))}" tabindex="0"><p>${esc(t('loadingPages'))}</p></div>
+      <div><p class="muted">${esc(t('editorHelp'))}</p><textarea id="editor" spellcheck="false" aria-label="${esc(heading)}" aria-describedby="editor-errors"></textarea><ul id="editor-errors" aria-live="polite"></ul></div></div>
+      <div class="acts"><button class="ghost" data-x="cancel">${esc(t('cancel'))}</button><button class="ghost" data-x="save">${esc(saveLabel)}</button><button class="primary" data-x="savep">${esc(t('savePractice'))}</button></div>`, { wide: true });
+    const ed = m.box.querySelector('#editor'), errEl = m.box.querySelector('#editor-errors');
+    ed.value = text;
+    const showErrs = () => {
+      const errs = editorErrors(ed.value);
+      errEl.innerHTML = errs.length ? errs.slice(0, 8).map(e => `<li>${esc(e)}</li>`).join('') + (errs.length > 8 ? `<li>… +${errs.length - 8}</li>` : '') : `<li class="ok">${esc(t('noProblems'))}</li>`;
+    };
+    showErrs();
+    let deb; ed.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(showErrs, 300); });
+    Promise.resolve(pages).then(ps => {
+      const box = m.box.querySelector('.rv-pages');
+      box.innerHTML = ps && ps.length ? ps.map(p => `<figure><img src="${p.url}" alt="${esc(t('pageShort', { p: p.page }))}"><figcaption>${esc(t('pageShort', { p: p.page }))}</figcaption></figure>`).join('') : `<p>${esc(t('noPages'))}</p>`;
+    }).catch(() => { m.box.querySelector('.rv-pages').innerHTML = `<p>${esc(t('noPages'))}</p>`; });
+    m.box.addEventListener('click', async e => {
+      const b = e.target.closest('[data-x]'); if (!b) return;
+      if (b.dataset.x === 'cancel') return m.close();
+      b.disabled = true;
+      try { await onSave(ed.value, b.dataset.x === 'savep'); m.close(); } catch (ex) { errEl.innerHTML = `<li>${esc(ex.message)}</li>`; b.disabled = false; }
+    });
+  }
+  async function openReview(id) {
+    const s = L.songs.get(id); if (!s) return;
+    const text = await getText(id);
+    openEditor({
+      heading: `${t('reviewNotes')} · ${s.title}`, text, pages: pagesFor(s), saveLabel: s.kind === 'mine' ? t('save') : t('saveCopy'),
+      onSave: async (tx, practice) => {
+        let target = id;
+        if (s.kind === 'mine') { await L.lib.update(id, { text: tx }); L.texts.delete(id); }
+        else target = (await L.lib.add({ text: tx, origin: s.origin || s.title, pages: s.pages })).id;
+        await refresh();
+        if (target === L.currentId || practice) { L.currentId = null; await loadSong(target); }
+        toast(t('saved'));
+        if (practice) practiceSong(target);
+      }
+    });
+  }
+  function openManual(job) {
+    const base = job.name.replace(/\.[^.]+$/, '');
+    openEditor({
+      heading: `${t('manual')} · ${job.name}`, text: `@title ${base}\n@tempo 96\n@time 4/4\n@key 0\n@part Melodia\n`, pages: L.pages.get(job.key) || [], saveLabel: t('save'),
+      onSave: async (tx, practice) => {
+        const pieces = splitPieces(tx, { fallbackTitle: base });
+        const added = await addPieces(pieces, job.name, job.key);
+        await done(job, added);
+        if (practice) practiceSong(added[0].id);
+      }
+    });
+  }
+
+  // ---------- ações de música e playlist ----------
+  async function deleteSong(id) {
+    const s = L.songs.get(id);
+    if (!await confirmBox(t('confirmDelete', { t: s.title }), t('del'))) return;
+    await L.lib.remove(id);
+    L.queue = L.queue.filter(x => x !== id);
+    if (id === L.currentId) { app.stop(); L.currentId = null; }
+    await refresh();
+  }
+  async function exportSong(id) { if (await loadSong(id)) app.exportWav(); }
+  async function addToPl(pl, id) {
+    if (pl.items.includes(id)) return;
+    await L.lib.savePlaylist(pl.id, { items: [...pl.items, id] });
+    await refresh(); toast(t('addedTo', { t: pl.name }));
+  }
+  async function newPlaylist(items = []) {
+    const name = await promptBox(t('newPlaylist'), t('plName'), '', t('create'));
+    if (!name) return;
+    const p = await L.lib.createPlaylist(name, items);
+    L.view = p.id; await refresh(); toast(t('plCreated', { t: p.name }));
+  }
+  async function moveInPl(pl, id, d) {
+    const it = pl.items.slice(), i = it.indexOf(id), j = i + d;
+    if (i < 0 || j < 0 || j >= it.length) return;
+    [it[i], it[j]] = [it[j], it[i]];
+    await L.lib.savePlaylist(pl.id, { items: it }); await refresh();
+    document.querySelector(`.trk[data-id="${CSS.escape(id)}"] .t-more`)?.focus();
+  }
+  function songMenu(btn, id) {
+    const s = L.songs.get(id), pl = userPl(L.view);
+    const items = [
+      { label: t('playNext'), action: () => playNextInQueue(id) },
+      { label: t('addToPl') + '…', action: () => openMenu(btn, [{ head: t('addToPl') }, ...L.playlists.map(p => ({ label: p.name, disabled: p.items.includes(id), action: () => addToPl(p, id) })), ...(L.playlists.length ? ['-'] : []), { label: t('newPlaylist') + '…', action: () => newPlaylist([id]) }]) }
+    ];
+    if (pl) {
+      const i = pl.items.indexOf(id);
+      items.push({ label: t('moveUp'), disabled: i <= 0, action: () => moveInPl(pl, id, -1) }, { label: t('moveDown'), disabled: i >= pl.items.length - 1, action: () => moveInPl(pl, id, 1) },
+        { label: t('removeFromPl'), action: async () => { await L.lib.savePlaylist(pl.id, { items: pl.items.filter(x => x !== id) }); await refresh(); } });
+    }
+    items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
+    if (s.kind === 'mine') items.push('-', { label: t('deleteSong'), danger: true, action: () => deleteSong(id) });
+    openMenu(btn, items);
+  }
+  function plMenu(btn) {
+    const pl = userPl(L.view); if (!pl) return;
+    openMenu(btn, [
+      { label: t('rename') + '…', action: async () => { const n = await promptBox(t('rename'), t('plName'), pl.name, t('save')); if (n) { await L.lib.savePlaylist(pl.id, { name: n }); await refresh(); } } },
+      { label: t('deletePl'), danger: true, action: async () => { if (await confirmBox(t('confirmDelete', { t: pl.name }), t('del'))) { await L.lib.deletePlaylist(pl.id); L.view = 'all'; await refresh(); } } }
+    ]);
+  }
+
+  // ---------- menus, janelas e avisos acessíveis ----------
+  let menuState = null;
+  function closeMenu(refocus) {
+    if (!menuState) return;
+    const { m, anchor, outside } = menuState;
+    menuState = null; m.remove(); document.removeEventListener('mousedown', outside, true);
+    anchor.setAttribute('aria-expanded', 'false');
+    if (refocus) anchor.focus();
+  }
+  function openMenu(anchor, items) {
+    closeMenu(false);
+    const m = document.createElement('div');
+    m.className = 'menu'; m.setAttribute('role', 'menu');
+    m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : it.head ? `<div class="mh" role="presentation">${esc(it.head)}</div>` : `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''}"${it.disabled ? ' aria-disabled="true"' : ''}>${esc(it.label)}</button>`).join('');
+    document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect();
+    let top = r.bottom + 4, left = Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8);
+    if (left < 8) left = 8;
+    if (top + m.offsetHeight > innerHeight - 8) top = Math.max(8, r.top - m.offsetHeight - 4);
+    m.style.top = top + 'px'; m.style.left = left + 'px';
+    anchor.setAttribute('aria-expanded', 'true');
+    const btns = [...m.querySelectorAll('button')];
+    (btns.find(b => b.getAttribute('aria-disabled') !== 'true') || btns[0])?.focus();
+    m.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b || b.getAttribute('aria-disabled') === 'true') return;
+      const it = items[+b.dataset.i]; closeMenu(false); Promise.resolve(it.action()).catch(ex => toast(ex.message));
+    });
+    m.addEventListener('keydown', e => {
+      const i = btns.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); btns[(i + 1) % btns.length].focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); btns[(i - 1 + btns.length) % btns.length].focus(); }
+      else if (e.key === 'Home') { e.preventDefault(); btns[0].focus(); }
+      else if (e.key === 'End') { e.preventDefault(); btns.at(-1).focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+      else if (e.key === 'Tab') closeMenu(false);
+    });
+    const outside = e => { if (!m.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) closeMenu(false); };
+    setTimeout(() => document.addEventListener('mousedown', outside, true));
+    menuState = { m, anchor, outside };
+  }
+  function modal(html, { wide = false } = {}) {
+    const prev = document.activeElement;
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
+    document.body.appendChild(bg);
+    const box = bg.firstElementChild, h = box.querySelector('h2');
+    if (h) { h.id = 'mh' + (++L.seq); box.setAttribute('aria-labelledby', h.id); }
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const f = [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && x.offsetParent !== null);
+      if (!f.length) return;
+      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
+      else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
+    };
+    function close() { bg.remove(); document.removeEventListener('keydown', onKey, true); prev?.focus?.(); }
+    document.addEventListener('keydown', onKey, true);
+    bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+    setTimeout(() => (box.querySelector('[autofocus]') || box.querySelector('textarea, input') || box.querySelector('.primary') || box).focus());
+    return { box, close };
+  }
+  function confirmBox(text, okLabel) {
+    return new Promise(ok => {
+      const m = modal(`<h2>${esc(okLabel)}</h2><p>${esc(text)}</p><div class="acts"><button class="ghost" data-x="0">${esc(t('cancel'))}</button><button class="primary" data-x="1" autofocus>${esc(okLabel)}</button></div>`);
+      m.box.addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) { m.close(); ok(b.dataset.x === '1'); } });
+    });
+  }
+  function promptBox(title, label, value, okLabel) {
+    return new Promise(ok => {
+      const m = modal(`<h2>${esc(title)}</h2><form><label>${esc(label)}<input class="inp" maxlength="80" required value="${esc(value)}"></label><div class="acts" style="margin-top:14px"><button type="button" class="ghost" data-x="0">${esc(t('cancel'))}</button><button class="primary">${esc(okLabel)}</button></div></form>`);
+      const inp = m.box.querySelector('input');
+      m.box.querySelector('form').addEventListener('submit', e => { e.preventDefault(); const v = inp.value.trim(); if (!v) return; m.close(); ok(v); });
+      m.box.querySelector('[data-x="0"]').addEventListener('click', () => { m.close(); ok(null); });
+    });
+  }
+  let toastTimer = null;
+  function toast(msg, action) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${esc(msg)}</span>` + (action ? `<button>${esc(action.label)}</button>` : '');
+    el.hidden = false;
+    if (action) el.querySelector('button').onclick = () => { el.hidden = true; action.fn(); };
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, action ? 9000 : 4500);
+  }
+  function announce(msg) { const a = $('#announcer'); a.textContent = ''; setTimeout(() => { a.textContent = msg; }, 50); }
+
+  // ---------- eventos ----------
+  function bind() {
+    $('#pl-list').addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (!b) return; L.view = b.dataset.view; L.q = ''; $('#q').value = ''; renderSide(); renderHead(); renderTracks(); $('#pl-name').focus?.(); });
+    $('#btn-newpl').addEventListener('click', () => newPlaylist());
+    $('#pl-more').addEventListener('click', e => plMenu(e.currentTarget));
+    $('#pl-play').addEventListener('click', () => { const f = viewSongs()[0]; if (f) { L.shuffle = false; syncShuffle(); playSong(f.id); } });
+    $('#pl-shuffle').addEventListener('click', () => { const l = viewSongs(); if (!l.length) return; L.shuffle = true; syncShuffle(); playSong(l[Math.floor(Math.random() * l.length)].id); });
+    let deb; $('#q').addEventListener('input', e => { clearTimeout(deb); deb = setTimeout(() => { L.q = e.target.value; renderTracks(); }, 150); });
+    $('#tracks').addEventListener('click', e => {
+      const li = e.target.closest('.trk'); if (!li) return;
+      const id = li.dataset.id;
+      if (e.target.closest('.t-play, .t-title')) return togglePlaySong(id);
+      if (e.target.closest('.t-prac')) return practiceSong(id);
+      const more = e.target.closest('.t-more'); if (more) return songMenu(more, id);
+      const w = e.target.closest('.wave');
+      if (w) { const r = w.getBoundingClientRect(), f = Math.max(0, Math.min(0.99, (e.clientX - r.left) / r.width)); if (id === L.currentId && app.mode() === 'listen') app.seek(f); else playSong(id, { from: f }); }
+    });
+    $('#tracks').addEventListener('dblclick', e => { const li = e.target.closest('.trk'); if (li && !e.target.closest('button')) playSong(li.dataset.id); });
+    // anexar: botões, campo de arquivo e arrastar para qualquer lugar da Biblioteca
+    const pick = () => $('#file').click();
+    $('#btn-add').addEventListener('click', pick); $('#btn-add2').addEventListener('click', pick);
+    $('#file').addEventListener('change', e => { importFiles([...e.target.files]); e.target.value = ''; });
+    const sec = $('#sec-biblioteca'), dz = $('#drop');
+    sec.addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); dz.classList.add('over'); } });
+    sec.addEventListener('dragleave', e => { if (!sec.contains(e.relatedTarget)) dz.classList.remove('over'); });
+    sec.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); if (e.dataTransfer?.files?.length) importFiles([...e.dataTransfer.files]); });
+    $('#jobs').addEventListener('click', e => {
+      const b = e.target.closest('[data-job]'); if (!b) return;
+      const job = L.jobs.get(b.dataset.job); if (!job) return;
+      if (b.dataset.a === 'dismiss') { L.jobs.delete(job.key); renderJobs(); }
+      if (b.dataset.a === 'retry') { L.jobs.delete(job.key); renderJobs(); importFile(job.file); }
+      if (b.dataset.a === 'manual') openManual(job);
+    });
+    // player
+    $('#pb-play').addEventListener('click', togglePlayer);
+    $('#pb-next').addEventListener('click', () => next(false));
+    $('#pb-prev').addEventListener('click', prev);
+    $('#pb-practice').addEventListener('click', () => practiceSong(L.currentId));
+    $('#pb-shuffle').addEventListener('click', () => { L.shuffle = !L.shuffle; syncShuffle(); if (L.currentId) setQueue(L.currentId); });
+    $('#pb-repeat').addEventListener('click', () => { L.repeat = { off: 'all', all: 'one', one: 'off' }[L.repeat]; syncRepeat(); });
+    const pos = $('#pb-pos');
+    pos.addEventListener('input', () => { L.seeking = true; const p = app.progress(); if (p) $('#pb-cur').textContent = fmt(p.total * pos.value / 1000); });
+    pos.addEventListener('change', () => { L.seeking = false; const f = Math.min(0.999, pos.value / 1000); if (app.mode() === 'listen') app.seek(f); else if (L.currentId) app.seekIdle(f); tick(true); });
+    setInterval(() => tick(false), 200);
+  }
+  function syncShuffle() { $('#pb-shuffle').setAttribute('aria-pressed', String(L.shuffle)); }
+  function syncRepeat() {
+    const b = $('#pb-repeat');
+    b.setAttribute('aria-pressed', String(L.repeat !== 'off'));
+    b.querySelector('.one').hidden = L.repeat !== 'one';
+    const lbl = t(L.repeat === 'off' ? 'repOff' : L.repeat === 'all' ? 'repAll' : 'repOne');
+    b.setAttribute('aria-label', lbl); b.title = lbl;
+  }
+
+  bind(); syncRepeat(); syncShuffle();
+  $('#pb-pos').setAttribute('aria-label', t('position'));
+  return {
+    async start(lib) {
+      L.lib = lib;
+      await refresh();
+      const last = app.store.get('lastSong', null);
+      const first = (last && L.songs.has(last) && last) || byKind('mine')[0]?.id || null;
+      if (first && first !== L.currentId) await loadSong(first);
+      else if (!L.currentId) { L.currentId = app.currentSongId(); renderPlayerSong(); }
+      refreshProvider();
+      resumeServerJobs();
+    },
+    relang() { if (L.lib) renderAll(); syncRepeat(); $('#pb-pos').setAttribute('aria-label', t('position')); if (L.provider !== undefined) $('#omr-note').textContent = L.provider ? (L.provider.kind === 'server' ? t('aiServer') : t('aiArtifact')) : t('noAI'); },
+    onListenEnd() { next(true); },
+    togglePlayer, tick, toast, refreshProvider,
+    currentId: () => L.currentId,
+    setCurrent(id) { L.currentId = id; renderPlayerSong(); tick(true); }
+  };
+}

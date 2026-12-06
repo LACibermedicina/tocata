@@ -5,7 +5,7 @@ WORKDIR /b/front
 COPY front/package.json ./
 RUN npm install --no-audit --no-fund
 COPY front/ ./
-COPY lib/omr-prompt.mjs /b/lib/omr-prompt.mjs
+COPY lib/*.mjs /b/lib/
 RUN node build.mjs /b/index.html
 
 FROM node:22-alpine

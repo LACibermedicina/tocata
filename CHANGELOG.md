@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.2.0-alpha — 2026-12-01
+Biblioteca em estilo playlist, PDF com várias músicas e interface reorganizada por função.
+
+### Partituras
+- Um PDF pode trazer várias músicas: a leitura separa cada uma pelo título impresso, guarda as páginas de onde veio (`@pages`) e junta a música que continua na página seguinte (inclusive quando a IA repete o título).
+- Transcrição automática: anexar (botão, campo de arquivo ou arrastar para a Biblioteca; vários arquivos de uma vez) já transcreve e grava cada música como item novo da lista. MusicXML, MXL, MIDI e `.txt` com vários `@title` entram na hora.
+- Servidor: leitura em segundo plano (`/api/importacoes`) com fila, retomada depois de reinício, continuação automática quando a resposta da IA é cortada por tamanho e arquivo original guardado para a revisão (`/api/importacoes/:id/arquivo`, só para quem pode ver).
+- Revisar transcrição: janela com as páginas do original ao lado do texto e erros por compasso ao vivo; músicas de exemplo ou da turma são salvas como cópia nas minhas músicas. Músicas com compassos que não fecham recebem o aviso "Revisar".
+- Sem IA disponível: "Transcrever à mão" abre o editor com as páginas renderizadas.
+
+### Biblioteca e player
+- Lista no estilo Deezer/SoundCloud: número que vira ▶, capa gerada das cores das notas, título, compositor, arquivo e página de origem, forma de onda da melodia (clique para ir a um ponto), duração, Praticar e menu ⋯.
+- Playlists: Minhas músicas, Da minha turma, Exemplos e playlists do usuário (criar, renomear, excluir, adicionar, tirar, reordenar), capa em mosaico, busca, Tocar tudo e Aleatório.
+- Player fixo embaixo em todas as seções: anterior/próxima, aleatório, repetir (lista ou música), barra de posição, tempo e atalho para Praticar; fila com "Tocar em seguida"; a lista segue sozinha para a próxima música.
+
+### Interface (UX e acessibilidade)
+- Seções por tipo de função: Biblioteca, Praticar, Progresso, Conta (servidor) e Ajuda.
+- Praticar com controles agrupados: Tocar, Trecho, Entrada, Visual e "Som e dificuldade"; faixas de estudo e análise de gravação no rodapé da estação.
+- Link "Pular para o conteúdo", foco visível, menus com setas/Home/End/Esc, janelas com foco preso e Esc, anúncios para leitores de tela, rótulos em todos os botões de ícone, alvos de 40–44 px, `prefers-reduced-motion`; Espaço toca/pausa conforme a seção e não interfere em botões.
+- Celular: playlists em faixa rolável, player compacto, sem rolagem lateral.
+
+### Servidor
+- Tabelas `importacoes`, `playlists` e `playlist_itens`; migração de `partituras` (importação, páginas, resumo, revisar). O núcleo musical (`lib/music.mjs`) é o mesmo no navegador e no servidor.
+- LGPD: exportação inclui playlists e importações; a exclusão da conta apaga os arquivos enviados. Política de privacidade e consentimento na versão 2026-12-01.
+- Testes: 14 de música e 33 de API (com IA simulada em `ANTHROPIC_BASE_URL`).
+
 ## v0.1.0-alpha — 2026-11-30
 Primeira versão.
 

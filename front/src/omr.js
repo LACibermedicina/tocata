@@ -5,14 +5,15 @@ import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs';
 globalThis.pdfjsWorker = pdfWorker; // worker na thread principal: funciona dentro de iframes com CSP restrita
 
 export { OMR_PROMPT } from '../../lib/omr-prompt.mjs';
-import { OMR_PROMPT } from '../../lib/omr-prompt.mjs';
+import { OMR_PROMPT, pageNote } from '../../lib/omr-prompt.mjs';
+import { mergePageChunks } from './music.js';
 
-export async function pdfToImages(file, { maxPages = 6, width = 1500, onPage } = {}) {
-  const buf = await file.arrayBuffer();
+export async function pdfToImages(file, { maxPages = 40, width = 1400, onPage, first = 1, last = Infinity } = {}) {
+  const buf = file instanceof ArrayBuffer ? file : await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, disableFontFace: false }).promise;
   const pages = [];
-  const n = Math.min(pdf.numPages, maxPages);
-  for (let i = 1; i <= n; i++) {
+  const a = Math.max(1, first), n = Math.min(pdf.numPages, last, a + maxPages - 1);
+  for (let i = a; i <= n; i++) {
     const page = await pdf.getPage(i);
     const vp0 = page.getViewport({ scale: 1 });
     const scale = width / vp0.width;
@@ -23,14 +24,14 @@ export async function pdfToImages(file, { maxPages = 6, width = 1500, onPage } =
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
-    pages.push({ blob, url: URL.createObjectURL(blob), w: cv.width, h: cv.height });
-    onPage && onPage(i, n);
+    pages.push({ blob, url: URL.createObjectURL(blob), w: cv.width, h: cv.height, page: i });
+    onPage && onPage(i - a + 1, n - a + 1);
   }
   return { pages, total: pdf.numPages };
 }
 export async function imageFileToPage(file) {
   const url = URL.createObjectURL(file);
-  return { pages: [{ blob: file, url }], total: 1 };
+  return { pages: [{ blob: file, url, page: 1 }], total: 1 };
 }
 
 // Provedores: (1) capacidade "sample" do artefato claude.ai, (2) API do servidor Tocata
@@ -55,40 +56,19 @@ export async function detectOMR() {
 
 const clean = t => String(t || '').replace(/^```[a-z]*\n?/i, '').replace(/```\s*$/i, '').trim();
 
-export async function transcribePages(provider, pages, { onProgress, file } = {}) {
-  if (!provider) throw new Error('Leitura por IA indisponível nesta visualização.');
-  if (provider.kind === 'server' && file) {
-    onProgress && onProgress(0.1, 'Enviando para o servidor');
-    const r = await fetch(provider.base + 'api/omr', { method: 'POST', body: file, credentials: 'same-origin', headers: { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf'), 'X-Tocata': '1' } });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.erro || 'Falha na leitura no servidor');
-    return { text: j.texto, format: j.formato || 'tocata' };
-  }
+// Leitura página a página pela capacidade "sample" (protótipo no claude.ai). Devolve as músicas encontradas:
+// [{ title, pages, text }] — uma por título impresso, juntando as que continuam na página seguinte.
+export async function transcribePages(provider, pages, { onProgress, fallbackTitle = 'Partitura' } = {}) {
+  if (!provider || provider.kind !== 'artifact') throw new Error('Leitura por IA indisponível nesta visualização.');
   const chunks = [];
   for (let i = 0; i < pages.length; i++) {
-    onProgress && onProgress(i / pages.length, `Lendo página ${i + 1} de ${pages.length}`);
-    const ctxNote = i === 0 ? '' : `\n\nEsta é a página ${i + 1}. Continue a transcrição: NÃO repita @title/@tempo/@time/@key; use os mesmos nomes de @part da página anterior (${[...new Set(chunks.join('\n').match(/^@part .+$/gm) || [])].join(', ')}).`;
-    const res = await provider.sample(OMR_PROMPT + ctxNote, { images: [pages[i].blob], modelTier: 'complex', cache: false });
+    onProgress && onProgress(i / pages.length, i + 1, pages.length);
+    const sofar = chunks.length ? mergePageChunks(chunks, { fallbackTitle }) : [];
+    const last = sofar.at(-1);
+    const info = last ? { title: last.title, parts: [...last.text.matchAll(/^@part (.+)$/gm)].map(m => m[1]) } : null;
+    const res = await provider.sample(OMR_PROMPT + pageNote(i + 1, pages.length, info), { images: [pages[i].blob], modelTier: 'complex', cache: false });
     chunks.push(clean(res.text));
   }
-  return { text: mergeChunks(chunks), format: 'tocata' };
-}
-
-// Junta páginas: compassos de cada @part em ordem
-export function mergeChunks(chunks) {
-  const header = [], parts = new Map();
-  chunks.forEach((txt, pi) => {
-    let cur = null;
-    txt.split('\n').forEach(line => {
-      const l = line.trim();
-      if (!l) return;
-      if (l.startsWith('@part')) { cur = l.slice(5).trim() || 'Melodia'; if (!parts.has(cur)) parts.set(cur, []); return; }
-      if (l.startsWith('@')) { if (pi === 0) header.push(l); return; }
-      if (!cur) { cur = [...parts.keys()][0] || 'Melodia'; if (!parts.has(cur)) parts.set(cur, []); }
-      parts.get(cur).push(l);
-    });
-  });
-  const out = header.slice();
-  for (const [name, lines] of parts) { out.push('@part ' + name); out.push(...lines); }
-  return out.join('\n');
+  onProgress && onProgress(1, pages.length, pages.length);
+  return mergePageChunks(chunks, { fallbackTitle });
 }

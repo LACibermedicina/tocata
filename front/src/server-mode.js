@@ -1,4 +1,5 @@
-// Tocata — modo servidor (tocata.m3d.pro): login, LGPD, biblioteca, turmas, administração e registro das práticas
+// Tocata — modo servidor (tocata.m3d.pro): login, LGPD, seção Conta (turmas, administração) e registro das práticas.
+// A biblioteca de músicas e as playlists ficam em library.js / biblioteca.js.
 const BASE = () => window.TOCATA_BASE || './';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function api(metodo, rota, corpo) {
@@ -73,6 +74,7 @@ function showAuth(srv, app) {
       srv.user = r.usuario;
       el.remove();
       afterLogin(srv, app);
+      srv.onLogin?.();
     } catch (ex) { err.textContent = ex.message; }
   });
 }
@@ -82,68 +84,50 @@ function afterLogin(srv, app) {
   const chip = document.createElement('div');
   chip.className = 'user-chip';
   chip.innerHTML = `<span>${esc(u.nome)} · ${esc(PAPEL[u.papel] || u.papel)}</span><button class="ghost" id="btn-sair">Sair</button>`;
-  document.querySelector('.bar').appendChild(chip);
+  document.querySelector('.top-r').appendChild(chip);
   chip.querySelector('#btn-sair').addEventListener('click', async () => { await api('POST', 'api/auth/sair').catch(() => {}); location.reload(); });
-  // aba Conta
-  const tabs = document.querySelector('.tabs');
-  const tab = document.createElement('button');
-  tab.className = 'tab'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.textContent = 'Conta';
-  tabs.appendChild(tab);
-  const panel = document.createElement('section');
-  panel.className = 'panel'; panel.hidden = true; panel.id = 'conta';
-  document.querySelector('.lower').appendChild(panel);
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(x => x.setAttribute('aria-selected', x === tab ? 'true' : 'false'));
-    document.querySelectorAll('.panel').forEach(p => { p.hidden = p !== panel; });
-    renderConta(srv, app, panel);
-  });
-  document.querySelectorAll('.tab').forEach(x => { if (x !== tab) x.addEventListener('click', () => { panel.hidden = true; }); });
-  // salvar partitura atual (aba Importar)
-  const save = document.createElement('button');
-  save.className = 'ghost'; save.textContent = 'Salvar na minha biblioteca'; save.style.marginLeft = '8px';
-  document.querySelector('#btn-apply').after(save);
-  save.addEventListener('click', async () => {
-    const texto = document.querySelector('#editor').value, sc = app.getState().score;
-    try {
-      if (srv.pid) await api('PUT', `api/partituras/${srv.pid}`, { titulo: sc.title, compositor: sc.composer, texto });
-      else { const r = await api('POST', 'api/partituras', { titulo: sc.title, compositor: sc.composer, texto, origem: app.getState().file ? 'importada' : 'editor' }); srv.pid = r.id; }
-      app.setCoach('Partitura salva na sua biblioteca.', 'good');
-    } catch (e) { app.setCoach(e.message, 'bad'); }
-  });
-  if (u.trocar_senha) app.setCoach('Primeiro acesso: troque a senha inicial na aba Conta.', 'bad');
+  // seção Conta (perfil, turmas, administração, LGPD)
+  const nav = document.querySelector('#nav');
+  const b = document.createElement('button');
+  b.dataset.sec = 'conta'; b.setAttribute('aria-current', 'false');
+  b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.4 0-8 2.2-8 5v3h16v-3c0-2.8-3.6-5-8-5z" fill="currentColor"/></svg><span>${esc(app.t('navAccount'))}</span>`;
+  nav.insertBefore(b, nav.querySelector('[data-sec=ajuda]'));
+  const sec = document.createElement('section');
+  sec.id = 'sec-conta'; sec.className = 'sec'; sec.tabIndex = -1; sec.hidden = true; sec.setAttribute('aria-labelledby', 'h-conta');
+  sec.innerHTML = '<div class="page" id="conta"></div>';
+  document.querySelector('#conteudo').appendChild(sec);
+  app.on('section', name => { if (name === 'conta') renderConta(srv, app, sec.querySelector('#conta')); });
+  if (u.trocar_senha) app.setCoach('Primeiro acesso: troque a senha inicial em Conta.', 'bad');
   app.refreshOMR();
 }
 
 async function renderConta(srv, app, el) {
   const u = srv.user;
   el.innerHTML = '<p class="muted">Carregando…</p>';
-  const [parts, prs] = await Promise.all([api('GET', 'api/partituras').catch(() => ({ minhas: [], da_turma: [] })), api('GET', 'api/praticas').catch(() => ({ praticas: [], xp: 0 }))]);
-  let html = `<h2>${esc(u.nome)}</h2><p class="muted">${esc(PAPEL[u.papel])}${u.email ? ' · ' + esc(u.email) : ''} · ${prs.xp.toLocaleString('pt-BR')} XP no servidor</p>
-  <div class="conta-grid"><div><h3>Minha biblioteca</h3>${listaPart(parts.minhas, true)}${parts.da_turma.length ? '<h3>Da minha turma</h3>' + listaPart(parts.da_turma, false) : ''}</div>
-  <div><h3>Últimas práticas</h3>${prs.praticas.length ? `<table class="hist"><thead><tr><th>Peça</th><th>Compassos</th><th class="r">Precisão</th><th class="r">Estrelas</th></tr></thead><tbody>${prs.praticas.slice(0, 10).map(p => `<tr><td>${esc(p.titulo)}</td><td>${esc(p.compassos)}</td><td class="r">${Math.round(p.precisao * 100)}%</td><td class="r">${'★'.repeat(p.estrelas)}${'☆'.repeat(3 - p.estrelas)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma prática registrada ainda.</p>'}</div></div>`;
-  if (['professor', 'admin', 'root'].includes(u.papel)) html += `<h3>Turmas</h3><form id="f-turma" class="row"><input id="t-nome" placeholder="Nome da nova turma" maxlength="80" class="inp"><button class="primary">Criar turma</button></form><div id="turmas"></div>`;
-  if (['admin', 'root'].includes(u.papel)) html += `<h3>Usuários</h3><div id="usuarios" class="scroll"></div>`;
-  html += `<h3>Segurança e privacidade (LGPD)</h3>
-    <form id="f-senha" class="row"><input id="s-atual" type="password" placeholder="Senha atual" autocomplete="current-password" class="inp"><input id="s-nova" type="password" placeholder="Nova senha" autocomplete="new-password" class="inp"><button class="ghost">Trocar senha</button></form>
-    <div class="row" style="margin-top:10px"><button class="ghost" id="btn-export">Baixar meus dados (JSON)</button>${u.papel !== 'root' ? '<input id="del-senha" type="password" placeholder="Senha para excluir a conta" class="inp"><button class="ghost danger" id="btn-del">Excluir minha conta</button>' : ''}</div>
+  const prs = await api('GET', 'api/praticas').catch(() => ({ praticas: [], xp: 0 }));
+  let html = `<h1 id="h-conta">${esc(u.nome)}</h1><p class="muted">${esc(PAPEL[u.papel])}${u.email ? ' · ' + esc(u.email) : ''} · ${prs.xp.toLocaleString('pt-BR')} XP no servidor</p>
+  <div><h2>Últimas práticas</h2>${prs.praticas.length ? `<table class="hist"><thead><tr><th>Peça</th><th>Compassos</th><th class="r">Precisão</th><th class="r">Estrelas</th></tr></thead><tbody>${prs.praticas.slice(0, 10).map(p => `<tr><td>${esc(p.titulo)}</td><td>${esc(p.compassos)}</td><td class="r">${Math.round(p.precisao * 100)}%</td><td class="r">${'★'.repeat(p.estrelas)}${'☆'.repeat(3 - p.estrelas)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma prática registrada ainda.</p>'}</div>`;
+  if (['professor', 'admin', 'root'].includes(u.papel)) html += `<h2>Turmas</h2><form id="f-turma" class="row"><label class="sr-only" for="t-nome">Nome da nova turma</label><input id="t-nome" placeholder="Nome da nova turma" maxlength="80" class="inp" style="max-width:360px"><button class="primary">Criar turma</button></form><div id="turmas"></div>`;
+  if (['admin', 'root'].includes(u.papel)) html += `<h2>Usuários</h2><div id="usuarios" class="scroll"></div>`;
+  html += `<h2>Segurança e privacidade (LGPD)</h2>
+    <form id="f-senha" class="row"><input id="s-atual" type="password" placeholder="Senha atual" aria-label="Senha atual" autocomplete="current-password" class="inp" style="max-width:240px"><input id="s-nova" type="password" placeholder="Nova senha" aria-label="Nova senha" autocomplete="new-password" class="inp" style="max-width:240px"><button class="ghost">Trocar senha</button></form>
+    <div class="row" style="margin-top:10px"><button class="ghost" id="btn-export">Baixar meus dados (JSON)</button>${u.papel !== 'root' ? '<input id="del-senha" type="password" placeholder="Senha para excluir a conta" aria-label="Senha para excluir a conta" class="inp" style="max-width:260px"><button class="ghost danger" id="btn-del">Excluir minha conta</button>' : ''}</div>
     <p class="muted">Você pode pedir a qualquer momento seus dados, a correção ou a exclusão. <a href="${BASE()}privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</p><p id="conta-msg" role="status"></p>`;
   el.innerHTML = html;
   const msg = t => { el.querySelector('#conta-msg').textContent = t; };
-  el.addEventListener('click', async e => {
+  el.onclick = async e => {
     const b = e.target.closest('button[data-acao]'); if (!b) return;
     const id = b.dataset.id;
     try {
-      if (b.dataset.acao === 'abrir') { const p = await api('GET', `api/partituras/${id}`); app.loadText(p.texto, 'import'); srv.pid = p.dono_id === u.id ? p.id : null; window.scrollTo({ top: 0, behavior: 'smooth' }); }
-      if (b.dataset.acao === 'excluir' && window.confirm?.('Excluir esta partitura?') !== false) { await api('DELETE', `api/partituras/${id}`); renderConta(srv, app, el); }
       if (b.dataset.acao === 'progresso') { const r = await api('GET', `api/turmas/${id}/progresso`); b.closest('.turma').querySelector('.prog').innerHTML = `<table class="hist"><thead><tr><th>Aluno</th><th class="r">Sessões</th><th class="r">Precisão média</th><th class="r">XP</th><th>Última</th></tr></thead><tbody>${r.alunos.map(a => `<tr><td>${esc(a.nome)}</td><td class="r">${a.sessoes}</td><td class="r">${a.precisao_media ?? '–'}%</td><td class="r">${a.xp}</td><td>${a.ultima ? new Date(a.ultima).toLocaleDateString('pt-BR') : '–'}</td></tr>`).join('')}</tbody></table>`; }
-      if (b.dataset.acao === 'atribuir') { if (!srv.pid) { msg('Salve a partitura atual na biblioteca antes de atribuí-la.'); return; } await api('POST', `api/turmas/${id}/partituras`, { partitura_id: srv.pid }); msg('Partitura atribuída à turma.'); renderTurmas(); }
+      if (b.dataset.acao === 'atribuir') { if (!srv.pid) { msg('Escolha antes uma das suas músicas na Biblioteca (▶ ou Praticar).'); return; } await api('POST', `api/turmas/${id}/partituras`, { partitura_id: srv.pid }); msg(`«${app.getState().score?.title || 'Música'}» atribuída à turma.`); renderTurmas(); }
     } catch (ex) { msg(ex.message); }
-  }, { once: false });
+  };
   async function renderTurmas() {
     const box = el.querySelector('#turmas'); if (!box) return;
     const { turmas } = await api('GET', 'api/turmas');
     box.innerHTML = turmas.length ? turmas.map(t => `<div class="turma"><b>${esc(t.nome)}</b> <span class="muted">${t.alunos.length} aluno(s) · ${t.partituras.map(p => esc(p.titulo)).join(', ') || 'sem partituras'}</span>
-      <form class="row add-aluno" data-id="${t.id}"><input type="email" placeholder="E-mail do aluno" class="inp" required><button class="ghost">Adicionar aluno</button><button type="button" class="ghost" data-acao="atribuir" data-id="${t.id}">Atribuir partitura atual</button><button type="button" class="ghost" data-acao="progresso" data-id="${t.id}">Ver progresso</button></form><div class="prog"></div></div>`).join('') : '<p class="muted">Nenhuma turma ainda.</p>';
+      <form class="row add-aluno" data-id="${t.id}"><input type="email" placeholder="E-mail do aluno" aria-label="E-mail do aluno" class="inp" style="max-width:280px" required><button class="ghost">Adicionar aluno</button><button type="button" class="ghost" data-acao="atribuir" data-id="${t.id}">Atribuir a música atual${srv.pid ? ` («${esc(app.getState().score?.title || '')}»)` : ''}</button><button type="button" class="ghost" data-acao="progresso" data-id="${t.id}">Ver progresso</button></form><div class="prog"></div></div>`).join('') : '<p class="muted">Nenhuma turma ainda.</p>';
     box.querySelectorAll('.add-aluno').forEach(f => f.addEventListener('submit', async e => { e.preventDefault(); try { await api('POST', `api/turmas/${f.dataset.id}/alunos`, { email: f.querySelector('input').value.trim() }); renderTurmas(); } catch (ex) { msg(ex.message); } }));
   }
   async function renderUsuarios() {
@@ -164,13 +148,9 @@ async function renderConta(srv, app, el) {
   });
   renderTurmas(); renderUsuarios();
 }
-function listaPart(arr, minhas) {
-  if (!arr.length) return '<p class="muted">Nenhuma partitura salva. Importe ou edite uma e use "Salvar na minha biblioteca".</p>';
-  return `<ul class="lib">${arr.map(p => `<li><span><b>${esc(p.titulo)}</b><small>${esc(p.compositor || '')}${p.turma ? ' · ' + esc(p.turma) : ''}</small></span><button class="ghost" data-acao="abrir" data-id="${p.id}">Abrir</button>${minhas ? `<button class="ghost" data-acao="excluir" data-id="${p.id}">Excluir</button>` : ''}</li>`).join('')}</ul>`;
-}
 function injectStyles() {
   const s = document.createElement('style');
-  s.textContent = `#auth{position:fixed;inset:0;z-index:8;background:radial-gradient(circle at 30% 20%,#2a2050,#100c20);display:grid;place-items:center;padding:16px;overflow:auto}
+  s.textContent = `#auth{position:fixed;inset:0;z-index:45;background:radial-gradient(circle at 30% 20%,#2a2050,#100c20);display:grid;place-items:center;padding:16px;overflow:auto}
 .auth-card{width:min(100%,420px);background:#1b1534;border:1px solid #3b3360;border-radius:18px;padding:28px;color:#eeeaf7;display:grid;gap:12px}
 .auth-card h1{font-size:40px}.auth-card p{margin:0;color:#b9afd6}
 .auth-tabs{display:flex;gap:6px}.auth-tabs button{flex:1;min-height:42px;border-radius:10px;border:1px solid #3b3360;background:none;color:#b9afd6;font-weight:600}
@@ -180,13 +160,6 @@ function injectStyles() {
 #f-auth .consent{grid-template-columns:auto 1fr;align-items:start;gap:8px;font-size:13px}#f-auth .consent input{width:18px;height:18px;margin-top:3px}
 #f-auth a{color:#f6b21b}#auth:not(.criar) .only-criar{display:none}#a-erro{color:#ff8a95;min-height:1.2em;font-size:14px}
 .auth-flags{display:flex;gap:4px;justify-content:center}
-.user-chip{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sink-muted)}.user-chip .ghost{background:#221b3f;color:#eeeaf7;border-color:#3b3360}
-.conta-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
-.lib{list-style:none;margin:0;padding:0;display:grid;gap:6px}.lib li{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
-.lib li span{flex:1;display:flex;flex-direction:column}.lib small{color:var(--muted)}
-.inp{min-height:40px;border-radius:10px;border:1px solid var(--line);padding:0 10px;font-size:16px;background:var(--bg)}
-.turma{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0;display:grid;gap:8px}
-.danger{color:var(--bad);border-color:var(--bad)}
-@media(max-width:720px){.conta-grid{grid-template-columns:minmax(0,1fr)}}`;
+`;
   document.head.appendChild(s);
 }
