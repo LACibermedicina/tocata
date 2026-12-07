@@ -117,6 +117,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .t-title{all:unset;cursor:pointer;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:4px}
 .t-title:focus-visible{outline:3px solid #f6b21b;outline-offset:2px}
 .t-sub{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vf .rv-pages figure.alvo{outline:3px solid var(--violet);outline-offset:2px;border-radius:8px}
+.vf-dir{display:flex;flex-direction:column;gap:8px;min-width:0;max-height:70vh;overflow:auto;padding-right:4px}
+.vf-conta{font-weight:600;margin:0}.vf-lista{display:grid;gap:10px}
+.vf-p{border:1px solid var(--line2);border-radius:12px;padding:10px 12px;display:grid;gap:6px}
+.vf-p header{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.vf-p p{margin:0}
+.vf-pautas{display:flex;gap:14px;flex-wrap:wrap;overflow-x:auto}.vf-pautas figure{margin:0;display:grid;gap:2px}.vf-pautas figcaption{font-size:12px;color:var(--muted)}
+.mini-pauta{background:#fbfaf6;border-radius:6px}
+.vf-ed textarea{width:100%;min-height:180px;font-family:ui-monospace,monospace;font-size:13px}
+.chip.ok{background:color-mix(in srgb,var(--good) 14%,var(--bg));color:var(--good)}
 .t-chk{display:none;width:20px;height:20px;margin:0;accent-color:var(--violet);cursor:pointer}
 .tracks.selecting .t-chk{display:block}
 .tracks.selecting .n,.tracks.selecting .t-play,.tracks.selecting .eq{display:none!important}
@@ -427,6 +436,7 @@ body.ready .loading{display:none}
     <fieldset class="grp">
       <legend data-i18n="grpView">Visual</legend>
       <div class="seg" role="radiogroup" aria-label="Visual"><label><input type="radio" name="view" value="fall" checked><span data-i18n="fall">Fall notes</span></label><label><input type="radio" name="view" value="highway"><span data-i18n="highway">Pista por corda</span></label><label><input type="radio" name="view" value="staff"><span data-i18n="staff">Partitura</span></label></div>
+      <label class="ctl" id="staff-show-ctl" hidden><span data-i18n="staffShow">Pautas na partitura</span><select id="staff-show"><option value="all" data-i18n="staffAll">Todas as pautas</option><option value="part" data-i18n="staffPart">Só a parte escolhida</option><option value="voice" data-i18n="staffVoice">Só a voz que eu toco</option></select></label>
       <label class="ctl"><span data-i18n="names">Nomes das notas</span><select id="names"><option value="solf">Dó Ré Mi</option><option value="en">C D E</option></select></label>
     </fieldset>
     <details class="grp">
@@ -484,7 +494,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.7.1-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.8.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>

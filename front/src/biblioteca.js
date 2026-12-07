@@ -1,6 +1,6 @@
 // Tocata — Biblioteca: anexar partituras (transcrição automática; um PDF pode virar várias músicas), lista de músicas
 // em estilo playlist (Deezer/SoundCloud), playlists do usuário, revisão da transcrição e o player fixo.
-import { parseTocata, splitPieces, toTocata, detectarFormacao, adaptar, parteDaMelodia, midiName, CLEF_SYMBOL, fundir } from './music.js';
+import { parseTocata, splitPieces, toTocata, detectarFormacao, adaptar, parteDaMelodia, midiName, CLEF_SYMBOL, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto } from './music.js';
 import { INSTRUMENTS, INSTRUMENT_ORDER } from './instruments.js';
 import { parseMusicXML, parseMXL, parseMIDI } from './importers.js';
 import { pdfToImages, imageFileToPage, detectOMR, transcribePages } from './omr.js';
@@ -80,7 +80,9 @@ export function createLibraryUI(app) {
   }
   function chipsOf(s) {
     const c = [];
-    if (s.review > 0) c.push(`<span class="chip warn">${esc(t('needsReview'))}</span>`);
+    if (s.verificada === 0) c.push(`<span class="chip warn" title="${esc(t('unverifiedHint'))}">${esc(t('unverified'))}${s.summary?.pontos ? ' · ' + esc(t('nPoints', { n: s.summary.pontos })) : ''}</span>`);
+    else if (s.review > 0) c.push(`<span class="chip warn">${esc(t('needsReview'))}</span>`);
+    if (s.verificada === 1) c.push(`<span class="chip ok" title="${esc(t('verifiedOn', { d: s.verificadaEm ? new Date(s.verificadaEm).toLocaleDateString() : '' }))}">✓ ${esc(t('verified'))}</span>`);
     if (s.summary?.formacao) c.push(`<span class="chip" title="${esc(t('writtenFor', { f: s.summary.formacao }))}">${esc(s.summary.formacao)}${s.summary.claves?.length ? ' ' + s.summary.claves.map(c => CLEF_SYMBOL[c] || '').join('') : ''}</span>`);
     for (const g of s.tags || []) c.push(`<span class="chip tag">${esc(g)}</span>`);
     if (s.kind === 'demo') c.push(`<span class="chip">${esc(t('demoChip'))}</span>`);
@@ -219,7 +221,7 @@ export function createLibraryUI(app) {
     });
     fm.addEventListener('submit', async e => {
       e.preventDefault(); calc(); if (!res) return;
-      const novo = await L.lib.add({ title: res.score.title, composer: res.score.composer || '', text: toTocata(res.score), origin: t('concert') });
+      const novo = await L.lib.add({ title: res.score.title, composer: res.score.composer || '', text: toTocata(res.score), origin: t('concert'), ...(itens.some(x => x.s.verificada === 0) ? { verificada: false } : {}) });
       m.close(); setSelecting(false); await refresh();
       toast(t('mergeCreated', { t: novo.title }), { label: t('practiceThis'), fn: () => practiceSong(novo.id) });
     });
@@ -379,7 +381,7 @@ export function createLibraryUI(app) {
       if (!prov) { job.state = 'err'; job.manual = true; job.file = null; set(t('noAI'), null); return; }
       const pieces = await transcribePages(prov, r.pages, { fallbackTitle: base, onProgress: (f, i, n) => set(t('readingPage', { i, n }), 0.12 + 0.88 * f) });
       if (!pieces.length) throw new Error('nenhuma nota encontrada');
-      done(job, await addPieces(pieces, file.name, key));
+      done(job, await addPieces(pieces, file.name, key, { ia: true }));
     } catch (e) {
       job.state = 'err'; job.manual = L.pages.has(key); set(t('importFailed', { e: e.message || String(e) }), null);
     }
@@ -387,10 +389,10 @@ export function createLibraryUI(app) {
   async function addScore(sc, origin, base) {
     return L.lib.add({ title: sc.title && sc.title !== 'Sem título' ? sc.title : base, composer: sc.composer || '', text: toTocata(sc), origin });
   }
-  async function addPieces(pieces, origin, importKey) {
+  async function addPieces(pieces, origin, importKey, { ia = false } = {}) {
     const out = [];
     for (const pc of pieces) {
-      try { out.push(await L.lib.add({ title: pc.title, text: pc.text, origin, pages: pc.pages, importId: importKey })); } catch (e) { /* peça sem notas: ignora */ }
+      try { out.push(await L.lib.add({ title: pc.title, text: pc.text, origin, pages: pc.pages, importId: importKey, ...(ia ? { verificada: false } : {}) })); } catch (e) { /* peça sem notas: ignora */ }
     }
     if (!out.length) throw new Error('nenhuma nota encontrada');
     return out;
@@ -486,6 +488,137 @@ export function createLibraryUI(app) {
       try { await onSave(ed.value, b.dataset.x === 'savep'); m.close(); } catch (ex) { errEl.innerHTML = `<li>${esc(ex.message)}</li>`; b.disabled = false; }
     });
   }
+  // ---------- verificação da transcrição: pontos suspeitos ao lado do original ----------
+  const LETRAS = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+  const ORDEM_S = [3, 0, 4, 1, 5, 2, 6], ORDEM_B = [6, 2, 5, 1, 4, 0, 3];
+  // pauta curta em SVG de um compasso (grafia do texto), com tokens destacados
+  function miniPauta(tokens, { clef = 'G', kf = 0, marcar = new Set(), cor = '#d92d3e' } = {}) {
+    const g = 7, mid = 34, x0 = 30 + Math.abs(kf) * 7, w = x0 + 12 + tokens.length * 30;
+    const ref = clef === 'G' ? 4 * 7 + 6 : clef === 'F' ? 3 * 7 + 1 : 4 * 7;
+    const y = idx => mid - (idx - ref) * g / 2;
+    const armAcc = l => kf > 0 && ORDEM_S.slice(0, kf).includes(l) ? 1 : kf < 0 && ORDEM_B.slice(0, -kf).includes(l) ? -1 : 0;
+    let s = `<svg viewBox="0 0 ${w} 70" width="${w}" height="70" role="img" aria-hidden="true" class="mini-pauta">`;
+    for (let i = -2; i <= 2; i++) s += `<line x1="0" x2="${w}" y1="${mid + i * g}" y2="${mid + i * g}" stroke="#3a3550" stroke-width="1"/>`;
+    s += `<text x="1" y="${mid + (clef === 'G' ? g * 1.45 : g * 0.9)}" font-size="${g * 4.2}" font-family="serif">${clef === 'G' ? '𝄞' : clef === 'F' ? '𝄢' : '𝄡'}</text>`;
+    const desloc = clef === 'F' ? -14 : clef === 'C' ? -7 : 0;
+    const S = [38, 35, 39, 36, 33, 37, 34], B = [34, 37, 33, 36, 32, 35, 31];
+    (kf > 0 ? S : B).slice(0, Math.abs(kf)).forEach((d, k) => { s += `<text x="${24 + k * 7}" y="${y(d + desloc) + g * 0.5}" font-size="${g * 1.5}" font-family="serif">${kf > 0 ? '♯' : '♭'}</text>`; });
+    tokens.forEach((tk, i) => {
+      const x = x0 + 14 + i * 30, c = marcar.has(i) ? cor : '#17122b';
+      if (tk.rest || !tk.ok) { s += `<text x="${x - 4}" y="${mid + 5}" font-size="16" font-family="serif" fill="${c}">${tk.rest ? '𝄽' : '?'}</text>`; return; }
+      const cab = tk.pp.split('+').map(p => /^([A-Ga-g])(##|bb|#|b|n|♯|♭)?(-?\d)$/.exec(p)).filter(Boolean).map(m => {
+        const l = LETRAS[m[1].toUpperCase()], acc = { '#': 1, '♯': 1, '##': 2, b: -1, '♭': -1, bb: -2, n: 0 }[m[2] || ''] ?? 0;
+        return { l, idx: (+m[3]) * 7 + l, acc, mostra: acc !== armAcc(l) }; // altura absoluta: B4 em Fá maior é Si bequadro
+      });
+      const ys = cab.map(q => y(q.idx));
+      for (const q of cab) {
+        const yy = y(q.idx);
+        for (let ly = mid + g * 3; ly <= yy + 1; ly += g) s += `<line x1="${x - 8}" x2="${x + 8}" y1="${ly}" y2="${ly}" stroke="#3a3550"/>`;
+        for (let ly = mid - g * 3; ly >= yy - 1; ly -= g) s += `<line x1="${x - 8}" x2="${x + 8}" y1="${ly}" y2="${ly}" stroke="#3a3550"/>`;
+        s += `<ellipse cx="${x}" cy="${yy}" rx="${g * 0.62}" ry="${g * 0.44}" transform="rotate(-20 ${x} ${yy})" fill="${tk.dur >= 2 ? 'none' : c}" stroke="${c}" stroke-width="1.5"/>`;
+        if (q.mostra) s += `<text x="${x - 14}" y="${yy + 4}" font-size="${g * 1.5}" font-family="serif" fill="${c}">${q.acc > 0 ? '♯' : q.acc < 0 ? '♭' : '♮'}</text>`;
+        if ([1.5, 3, 0.75].some(d => Math.abs(tk.dur - d) < 1e-3)) s += `<circle cx="${x + 8}" cy="${yy - 2}" r="1.6" fill="${c}"/>`;
+      }
+      if (tk.dur < 4 && ys.length) {
+        const sobe = (Math.min(...ys) + Math.max(...ys)) / 2 > mid, sx = x + (sobe ? g * 0.58 : -g * 0.58);
+        const y1 = sobe ? Math.max(...ys) : Math.min(...ys), y2 = sobe ? Math.min(...ys) - g * 3.2 : Math.max(...ys) + g * 3.2;
+        s += `<line x1="${sx}" x2="${sx}" y1="${y1}" y2="${y2}" stroke="${c}" stroke-width="1.3"/>`;
+        const fl = tk.dur <= 0.25 + 1e-3 ? 2 : tk.dur <= 0.5 + 1e-3 ? 1 : 0;
+        for (let f = 0; f < fl; f++) { const fy = y2 + (sobe ? f * 6 : -f * 6); s += `<path d="M${sx} ${fy} q ${g} ${sobe ? g : -g} ${g * 0.6} ${sobe ? g * 2 : -g * 2}" fill="none" stroke="${c}" stroke-width="1.3"/>`; }
+      }
+    });
+    return s + `<line x1="${w - 1}" x2="${w - 1}" y1="${mid - 2 * g}" y2="${mid + 2 * g}" stroke="#3a3550"/></svg>`;
+  }
+  const TIPO_ROT = { ritmo: 'ptRhythm', dissonancia: 'ptDissonance', harmonia: 'ptHarmony', fora_do_tom: 'ptOutOfKey', oitava: 'ptOctave' };
+  async function openVerify(id) {
+    const s = L.songs.get(id); if (!s || s.kind !== 'mine') return;
+    const original = await getText(id);
+    let texto = original, ignorados = new Set(), aplicadas = 0, pontos = [];
+    const status = () => s.verificada === 1 ? t('verifiedOn', { d: s.verificadaEm ? new Date(s.verificadaEm).toLocaleString() : '' }) : s.verificada === 0 ? t('unverifiedHint') : t('verifyOptional');
+    const m = modal(`<h2>${esc(t('verifyTitle'))} · ${esc(s.title)}</h2>
+      <p class="muted vf-status">${esc(status())}</p>
+      <div class="rv vf"><div class="rv-pages" aria-label="${esc(t('origPages'))}" tabindex="0"><p>${esc(t('loadingPages'))}</p></div>
+      <div class="vf-dir"><p class="muted">${esc(t('verifyHelp'))}</p><p class="vf-conta" role="status" aria-live="polite"></p><div class="vf-lista"></div>
+      <details class="vf-ed"><summary>${esc(t('verifyEditText'))}</summary><textarea id="vf-text" spellcheck="false" aria-label="${esc(t('verifyEditText'))}" aria-describedby="vf-errs"></textarea><ul id="vf-errs" aria-live="polite"></ul></details></div></div>
+      <div class="acts">${s.verificada === 1 ? `<button class="ghost" data-x="desverificar">${esc(t('unverifyBtn'))}</button>` : ''}<button class="ghost" data-x="cancel">${esc(t('cancel'))}</button><button class="ghost" data-x="save">${esc(t('saveChanges'))}</button><button class="primary" data-x="aprovar">${esc(t('approveBtn'))}</button></div>`, { wide: true });
+    const ta = m.box.querySelector('#vf-text'), lista = m.box.querySelector('.vf-lista');
+    ta.value = texto;
+    const chave = p => `${p.tipo}|${p.parteIdx}|${p.compasso}|${p.tokenIdx}|${p.msg}`;
+    // página do original onde o compasso deve estar (proporcional, pelas páginas da música)
+    let figs = [];
+    const verOriginal = compasso => {
+      if (!figs.length) return;
+      const total = Math.max(1, ...tokensDoTexto(texto).parts.map(p => p.measures.length));
+      const n = figs.length, k = Math.min(n - 1, Math.floor((compasso - 1) * n / total));
+      figs.forEach((f, i) => f.classList.toggle('alvo', i === k));
+      figs[k].scrollIntoView({ block: 'center', behavior: 'smooth' });
+    };
+    const desenhar = () => {
+      pontos = diagnosticar(texto);
+      const abertos = pontos.filter(p => !ignorados.has(chave(p)));
+      const tx = tokensDoTexto(texto);
+      m.box.querySelector('.vf-conta').textContent = abertos.length ? t('pointsOpen', { n: abertos.length, a: aplicadas }) : t('pointsNone', { a: aplicadas });
+      lista.innerHTML = abertos.map((p, i) => {
+        const parte = tx.parts[p.parteIdx], med = parte?.measures[p.compasso - 1];
+        const antes = med ? miniPauta(med.tokens, { clef: parte.clef || 'G', kf: tx.keyFifths, marcar: new Set(p.tokenIdx >= 0 ? [p.tokenIdx] : [med.tokens.length - 1]) }) : '';
+        let depois = '';
+        if (p.opcoes[0] && med) {
+          const tx2 = tokensDoTexto(aplicarEdicoes(texto, p.opcoes[0].edicoes)), m2 = tx2.parts[p.parteIdx]?.measures[p.compasso - 1];
+          if (m2) depois = miniPauta(m2.tokens, { clef: parte.clef || 'G', kf: tx.keyFifths, cor: '#169b62', marcar: new Set(m2.tokens.map((tk, j) => j).filter(j => !med.tokens[j] || med.tokens[j].raw !== m2.tokens[j].raw)) });
+        }
+        return `<article class="vf-p" data-i="${i}" aria-label="${esc(t('measure'))} ${p.compasso}">
+          <header><b>${esc(t('measure'))} ${p.compasso}</b> · ${esc(p.parte)} <span class="chip warn">${esc(t(TIPO_ROT[p.tipo]))}</span></header>
+          <p>${esc(p.msg)}</p>
+          <div class="vf-pautas"><figure><figcaption>${esc(t('asTranscribed'))}</figcaption>${antes}</figure>${depois ? `<figure><figcaption>${esc(t('withFix'))}</figcaption>${depois}</figure>` : ''}</div>
+          <div class="row">${p.opcoes.map((o, j) => `<button class="${j ? 'ghost' : 'primary'} sm" data-ap="${i}:${j}">${esc(o.rotulo)}</button>`).join('')}
+            <button class="ghost sm" data-ig="${i}">${esc(t('keepAsIs'))}</button>${figs.length ? `<button class="ghost sm" data-ver="${p.compasso}">${esc(t('seeOriginal'))}</button>` : ''}</div>
+        </article>`;
+      }).join('');
+      const errs = parseTocata(texto).errors;
+      m.box.querySelector('#vf-errs').innerHTML = errs.slice(0, 6).map(e => `<li>${esc(e)}</li>`).join('');
+    };
+    desenhar();
+    Promise.resolve(pagesFor(s)).then(ps => {
+      const box = m.box.querySelector('.rv-pages');
+      box.innerHTML = ps && ps.length ? ps.map(p => `<figure><img src="${p.url}" alt="${esc(t('pageShort', { p: p.page }))}"><figcaption>${esc(t('pageShort', { p: p.page }))}</figcaption></figure>`).join('') : `<p>${esc(t('noPages'))}</p>`;
+      figs = [...box.querySelectorAll('figure')];
+      if (figs.length) desenhar();
+    }).catch(() => { m.box.querySelector('.rv-pages').innerHTML = `<p>${esc(t('noPages'))}</p>`; });
+    let deb; ta.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => { texto = ta.value; desenhar(); }, 350); });
+    const salvar = async verificada => {
+      const mudou = texto !== original;
+      const r = await L.lib.update(id, { ...(mudou ? { text: texto } : {}), ...(verificada != null ? { verificada } : {}) });
+      if (verificada != null) { s.verificada = verificada ? 1 : 0; s.verificadaEm = verificada ? new Date().toISOString() : null; }
+      if (mudou) L.texts.delete(id);
+      await refresh();
+      if (mudou && id === L.currentId) { L.currentId = null; await loadSong(id); }
+      return r;
+    };
+    m.box.addEventListener('click', async e => {
+      const b = e.target.closest('[data-ap],[data-ig],[data-ver],[data-x]'); if (!b) return;
+      const abertos = pontos.filter(p => !ignorados.has(chave(p)));
+      if (b.dataset.ap) {
+        const [i, j] = b.dataset.ap.split(':').map(Number), p = abertos[i];
+        texto = aplicarEdicoes(texto, p.opcoes[j].edicoes); ta.value = texto; aplicadas++; desenhar();
+        (lista.querySelector('[data-ap]') || m.box.querySelector('[data-x=aprovar]')).focus();
+        return;
+      }
+      if (b.dataset.ig) { ignorados.add(chave(abertos[+b.dataset.ig])); desenhar(); (lista.querySelector('[data-ap]') || m.box.querySelector('[data-x=aprovar]')).focus(); return; }
+      if (b.dataset.ver) return verOriginal(+b.dataset.ver);
+      const x = b.dataset.x;
+      if (x === 'cancel') return m.close();
+      try {
+        b.disabled = true;
+        if (x === 'save') { await salvar(null); m.close(); toast(t('saved')); }
+        if (x === 'desverificar') { await salvar(false); m.close(); toast(t('markedUnverified')); }
+        if (x === 'aprovar') {
+          const n = pontos.filter(p => !ignorados.has(chave(p))).length;
+          if (n && !await confirmBox(t('approveWithOpen', { n }), t('approveBtn'))) { b.disabled = false; return; }
+          await salvar(true); m.close(); toast(t('approvedToast', { t: s.title }));
+        }
+      } catch (ex) { b.disabled = false; toast(ex.message); }
+    });
+  }
   async function openReview(id) {
     const s = L.songs.get(id); if (!s) return;
     const text = await getText(id);
@@ -568,7 +701,7 @@ export function createLibraryUI(app) {
     m.box.querySelector('[data-x="0"]').addEventListener('click', () => m.close());
     fm.addEventListener('submit', async e => {
       e.preventDefault();
-      const novo = await L.lib.add({ title: atual.score.title, composer: sc.composer || '', text: toTocata(atual.score), origin: s.origin || '', pages: s.pages || '' });
+      const novo = await L.lib.add({ title: atual.score.title, composer: sc.composer || '', text: toTocata(atual.score), origin: s.origin || '', pages: s.pages || '', ...(s.verificada === 0 ? { verificada: false } : {}) });
       m.close(); await refresh();
       toast(t('adaptCreated', { t: novo.title }), { label: t('practiceThis'), fn: () => practiceSong(novo.id) });
     });
@@ -603,7 +736,8 @@ export function createLibraryUI(app) {
       items.push({ label: t('moveUp'), disabled: i <= 0, action: () => moveInPl(pl, id, -1) }, { label: t('moveDown'), disabled: i >= pl.items.length - 1, action: () => moveInPl(pl, id, 1) },
         { label: t('removeFromPl'), action: async () => { await L.lib.savePlaylist(pl.id, { items: pl.items.filter(x => x !== id) }); await refresh(); } });
     }
-    items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('adaptTo'), action: () => adaptSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
+    if (s.kind === 'mine') items.push('-', { label: s.verificada === 0 ? t('verifyNow') : t('verifyTitle'), action: () => openVerify(id) });
+    items.push(s.kind === 'mine' ? '-' : '-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('adaptTo'), action: () => adaptSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
     if (s.kind === 'mine' && L.lib.bulk) items.push({ label: t('selTag'), action: () => tagDialog([id]) });
     if (s.kind === 'mine') items.push('-', { label: t('deleteSong'), danger: true, action: () => deleteSong(id) });
     // músicas vindas de um PDF lido no servidor: reler o arquivo inteiro ou apagar todas de uma vez

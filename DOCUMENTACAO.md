@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.7.1-alpha)
+# Tocata — documentação técnica (v0.8.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   17 testes · tests/senha.test.js 7 · tests/omr.test.js 11 (provedores simulados, lotes com qpdf) · tests/api.test.js 47 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   18 testes · tests/senha.test.js 7 · tests/omr.test.js 11 (provedores simulados, lotes com qpdf) · tests/api.test.js 48 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -75,6 +75,13 @@ Durações `w h q e s t`, `.`/`..` pontuadas, `3` quiáltera; pausa `r:q`; acord
 - **Seleção:** botão "Selecionar" no topo da lista; clique (ou Espaço na caixa) marca, Shift+clique marca o intervalo. A barra de ações oferece selecionar todas da vista, limpar, adicionar à playlist, pastas, fundir em concerto, remover da playlist (numa playlist) e excluir (só as próprias músicas).
 - **Pastas:** etiquetas das músicas (`partituras.etiquetas`, JSON; até 12 por música, 40 caracteres cada). Aparecem em "Pastas" na barra lateral, cada uma como uma vista própria; uma música pode estar em várias. `POST /api/partituras/lote` com `{ acao: 'excluir'|'etiquetar'|'desetiquetar', ids, etiquetas }` (até 1000 ids; ignora as de outros donos, exceto para admin); `PUT /api/partituras/:id` aceita `etiquetas` (substitui).
 - **Concerto:** `fundir(itens, { titulo })` em `lib/music.mjs` junta as músicas como partes de uma partitura (cada pauta de cada música vira uma parte), com `@instrument` por parte; usa compasso, andamento e tom da primeira e a grade de compassos da mais longa, e avisa quando compasso, andamento, tom ou número de compassos diferem. Na prática, cada parte do acompanhamento toca com a voz do próprio instrumento, e escolher uma parte troca para o instrumento dela.
+
+## 4.0.3 Partitura na prática e verificação da transcrição
+- **Sincronia:** o cursor e a partitura acompanham o som que sai do alto-falante: o desenho desconta a latência de saída do áudio (`AudioContext.outputLatency + baseLatency`, ~10–40 ms com fio, 150–300 ms no Bluetooth). O julgamento das notas tocadas continua no relógio do áudio, com a latência do microfone ajustável à parte.
+- **Partitura completa:** na vista "Partitura", todas as pautas da música, com clave (sol/fá/dó), armadura, acordes completos, linhas suplementares e barras atravessando o sistema; a parte escolhida fica destacada e as notas tocadas ganham a cor do resultado. "Pautas na partitura" (grupo Visual) isola: todas as pautas, só a parte escolhida ou só a voz que se toca (a vista antiga, com a melodia na oitava do instrumento).
+- **Verificação:** `diagnosticar(texto)` (lib/music.mjs) aponta compassos cuja soma não fecha (opções: pôr/tirar ponto, metade da duração, prolongar/encurtar a última, completar com pausa), notas fora do campo harmônico do tom, em choque de 2ª menor/7ª maior com o que soa junto ou que não formam acorde (maior, menor, com sétima, diminuto) com as notas atacadas junto, quando um vizinho de ±1–2 semitons encaixa claramente melhor (numa dupla em choque, só a de fora do tom é apontada), e saltos isolados de mais de uma oitava. Cada opção traz edições `{ line, col, len, novo }` que `aplicarEdicoes` aplica só ao token, preservando o resto do texto. É uma heurística: passagens cromáticas curtas e retardos ficam de fora para evitar alarmes falsos.
+- **Tela "Verificar transcrição"** (menu "…"): páginas do original à esquerda; à direita, cada ponto com o compasso "como foi transcrito" e "com a correção" em pauta, as opções, "Manter como está" e "Ver no original" (rola até a página proporcional ao compasso); o texto completo também pode ser editado. "Aprovar transcrição" marca como verificada.
+- **Status:** `partituras.verificada` (NULL = não se aplica, 0 = não verificada, 1 = verificada) e `verificada_em`. Lidas por IA nascem com 0 (inclusive as antigas, migradas); adaptações e fusões de uma não verificada também; `PUT /api/partituras/:id { verificada }` marca ou desmarca (auditado como `transcricao_verificada`). A lista mostra "Transcrição não verificada · N pontos a conferir" ou "✓ Verificada"; a prática mostra o aviso no subtítulo. O resumo traz `pontos` (número de pontos suspeitos).
 
 ## 4.1 Provedores de IA (leitura de partituras)
 Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pollinations,pollinations_free`); entram só os configurados, e `OMR_URL` (Audiveris) vem sempre antes. Se um falha (chave, cota, sobrecarga, tempo) ou responde sem nenhuma nota reconhecível (texto comum, só a letra, recusa), o próximo é tentado; o início da resposta descartada vai para o log (`[omr] … resposta sem notas`); a mensagem final lista o erro de cada um (sem as chaves). O motor usado fica na auditoria (`omr`, `importacao_concluida`).

@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   add('usuarios', [['ultimo_login', 'TEXT'], ['senha_trocada_em', 'TEXT'], ['falhas_login', 'INTEGER NOT NULL DEFAULT 0'], ['bloqueado_ate', 'TEXT'], ['criado_por', 'INTEGER']]);
   add('sessoes', [['ip', 'TEXT'], ['agente', 'TEXT'], ['ultimo_uso', 'TEXT']]);
   add('importacoes', [['progresso', 'TEXT'], ['parcial', 'TEXT']]); // parcial: ponto de retomada da leitura em lotes
-  add('partituras', [['etiquetas', 'TEXT']]); // v0.7: pastas (JSON com a lista de nomes) // v0.4.2: "páginas lidas/total" na leitura em lotes
+  add('partituras', [['etiquetas', 'TEXT'], ['verificada', 'INTEGER'], ['verificada_em', 'TEXT']]); // v0.7: pastas; v0.8: verificação (NULL = não se aplica, 0 = não verificada, 1 = verificada)
+  db.exec('UPDATE partituras SET verificada=0 WHERE verificada IS NULL AND importacao_id IS NOT NULL'); // lidas por IA antes da v0.8 // v0.4.2: "páginas lidas/total" na leitura em lotes
   db.exec(`CREATE TABLE IF NOT EXISTS credenciais_temp(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE,
     tipo TEXT NOT NULL CHECK (tipo IN ('convite','redefinicao')), criado_por INTEGER, expira TEXT NOT NULL, usado_em TEXT, criado_em TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS ix_sessoes_u ON sessoes(usuario_id);
@@ -73,7 +74,8 @@ function analisar(texto) {
   if (!M || /^\s*</.test(texto)) return { resumo: null, revisar: 0, titulo: '', compositor: '', paginas: null, temNotas: true };
   const { score, errors } = M.parseTocata(texto);
   const temNotas = score.parts.some(p => p.notes.length);
-  return { resumo: temNotas ? M.summarize(score, errors) : null, revisar: errors.length, titulo: score.title === 'Sem título' ? '' : score.title, compositor: score.composer, paginas: score.pages || null, temNotas };
+  const resumo = temNotas ? { ...M.summarize(score, errors), pontos: M.diagnosticar(texto).length } : null;
+  return { resumo, revisar: errors.length, titulo: score.title === 'Sem título' ? '' : score.title, compositor: score.composer, paginas: score.pages || null, temNotas };
 }
 const lerEtiquetas = v => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []; } catch (e) { return []; } };
 const comResumo = r => r && ({ ...r, resumo: r.resumo ? JSON.parse(r.resumo) : null, etiquetas: lerEtiquetas(r.etiquetas) });
@@ -359,7 +361,7 @@ rota('POST', '/api/omr', async (req, res, { u, ip }) => {
 // partituras
 rota('GET', '/api/partituras', (req, res, { u }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
-  const CAMPOS = 'p.id,p.titulo,p.compositor,p.origem,p.importacao_id,p.paginas,p.resumo,p.revisar,p.criado_em,p.atualizado_em,p.etiquetas';
+  const CAMPOS = 'p.id,p.titulo,p.compositor,p.origem,p.importacao_id,p.paginas,p.resumo,p.revisar,p.criado_em,p.atualizado_em,p.etiquetas,p.verificada,p.verificada_em';
   const minhas = db.prepare(`SELECT ${CAMPOS} FROM partituras p WHERE p.dono_id=? ORDER BY p.id DESC`).all(u.id).map(comResumo);
   const daTurma = db.prepare(`SELECT ${CAMPOS}, MIN(t.nome) AS turma FROM turma_partituras tp JOIN turma_alunos ta ON ta.turma_id=tp.turma_id JOIN partituras p ON p.id=tp.partitura_id JOIN turmas t ON t.id=tp.turma_id WHERE ta.aluno_id=? AND p.dono_id<>? GROUP BY p.id ORDER BY p.id DESC`).all(u.id, u.id).map(comResumo);
   json(res, 200, { minhas, da_turma: daTurma });
@@ -373,8 +375,9 @@ rota('POST', '/api/partituras', async (req, res, { u, ip }) => {
   if (!a.temNotas || (!texto.includes('@part') && !/[A-G][#b]?\d/.test(texto))) return erro(res, 400, 'Texto de partitura vazio.');
   if (db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(u.id).n >= 500) return erro(res, 400, 'Limite de 500 músicas.');
   const titulo = limpa(b.titulo, 160) || limpa(a.titulo, 160) || 'Sem título';
-  const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,paginas,resumo,revisar) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .run(u.id, titulo, limpa(b.compositor ?? a.compositor, 160), texto, limpa(b.origem, 120), agora(), agora(), limpa(b.paginas ?? a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar);
+  // derivada de uma transcrição não verificada (adaptação, fusão) continua não verificada
+  const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(u.id, titulo, limpa(b.compositor ?? a.compositor, 160), texto, limpa(b.origem, 120), agora(), agora(), limpa(b.paginas ?? a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, b.verificada === false ? 0 : null);
   auditar(u.id, 'partitura_criada', String(r.lastInsertRowid), ip);
   json(res, 201, { id: Number(r.lastInsertRowid), titulo, resumo: a.resumo, revisar: a.revisar });
 });
@@ -425,9 +428,12 @@ rota('PUT', '/api/partituras/:id', async (req, res, { u, p }) => {
   if (!a.temNotas) return erro(res, 400, 'Texto de partitura vazio.');
   const titulo = limpa(b.titulo, 160) || (b.texto != null ? limpa(a.titulo, 160) : '') || pt.titulo;
   const etq = b.etiquetas != null ? limpaEtiquetas(b.etiquetas) : lerEtiquetas(pt.etiquetas);
+  // marcar (ou desmarcar) a transcrição como verificada por quem a conferiu com o original
+  if (b.verificada != null) { db.prepare('UPDATE partituras SET verificada=?, verificada_em=? WHERE id=?').run(b.verificada ? 1 : 0, b.verificada ? agora() : null, pt.id); auditar(u.id, b.verificada ? 'transcricao_verificada' : 'transcricao_desverificada', String(pt.id), null); }
   db.prepare('UPDATE partituras SET titulo=?, compositor=?, texto=?, paginas=?, resumo=?, revisar=?, atualizado_em=?, etiquetas=? WHERE id=?')
     .run(titulo, limpa(b.compositor ?? (b.texto != null ? a.compositor : pt.compositor), 160), texto, limpa(a.paginas ?? pt.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, agora(), etq.length ? JSON.stringify(etq) : null, pt.id);
-  json(res, 200, { ok: true, titulo, resumo: a.resumo, revisar: a.revisar, etiquetas: etq });
+  const v = db.prepare('SELECT verificada, verificada_em FROM partituras WHERE id=?').get(pt.id);
+  json(res, 200, { ok: true, titulo, resumo: a.resumo, revisar: a.revisar, etiquetas: etq, verificada: v.verificada, verificada_em: v.verificada_em });
 });
 rota('DELETE', '/api/partituras/:id', (req, res, { u, p, ip }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
@@ -476,7 +482,7 @@ async function processar(id) {
     const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
     const pecas = r.formato === 'musicxml' ? [{ title: base, text: r.texto, pages: '' }] : M.splitPieces(r.texto, { fallbackTitle: base });
     if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
-    const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
     let n = 0, cabe = 0;
     db.exec('BEGIN');
     try {

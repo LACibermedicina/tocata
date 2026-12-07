@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.0-alpha — 2026-12-07
+- **Partitura sincronizada com o áudio:** o cursor desconta a latência de saída do som (alto-falante, Bluetooth), então o ponto de execução na tela corresponde ao que se ouve.
+- **Partitura completa na prática:** todas as pautas da música (claves, armadura, acordes inteiros), com a parte escolhida destacada e as notas tocadas coloridas pelo acerto. "Pautas na partitura" permite isolar a parte escolhida ou só a voz que se toca.
+- **Verificação da transcrição:** o Tocata aponta pontos passíveis de correção (compasso cuja soma não fecha, nota fora do tom, dissonância forte ou fora do acorde, salto de oitava) e sugere correções. A tela "Verificar transcrição" mostra o original ao lado, o trecho como foi transcrito e com a correção, e permite aplicar, manter ou editar; "Aprovar transcrição" marca a música como verificada.
+- **Status "Transcrição não verificada"** para tudo o que foi lido por IA (inclusive o que já estava na biblioteca) e para adaptações e fusões feitas a partir disso, até alguém aprovar; aparece na lista (com o número de pontos a conferir) e na prática.
+- Testes: 18 de música e 48 de API.
+
 ## v0.7.1-alpha — 2026-12-07
 - **Leitura retomada depois de reinício:** a leitura em lotes salva o andamento a cada lote e, se o servidor reiniciar (por exemplo, numa atualização), continua do ponto em que parou em vez de recomeçar da página 1.
 - **Tela tolerante a reinícios:** enquanto o servidor reinicia (respostas 502/503/504 do Nginx ou falta de conexão), o acompanhamento da importação espera e volta sozinho, em vez de mostrar "Erro 502"; erros assim ganham uma mensagem clara.

@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -193,5 +193,40 @@ ok('fundir em concerto: partes com instrumento e clave, grade do mais longo, avi
   // nomes repetidos ganham número; menos de duas músicas é erro
   assert.deepEqual(fundir([{ score: fl }, { score: fl }]).score.parts.map(p => p.name), ['Flauta doce', 'Flauta doce (2)']);
   assert.throws(() => fundir([{ score: fl }]), /duas músicas/);
+});
+ok('verificação: ritmo, harmonia, dissonância e oitava, com correções que mexem só no trecho', () => {
+  const H = `@title 12
+@time 4/4
+@key -1
+@part Mão direita
+@clef G
+F4+C5 F4+C5 E4+C5 F4+A4 | F4+C5:h F4+A4 | F4+C5 F4+C#5:h F4+A4 // comentário
+F4+B4 E4+Bb4 D4+A4 C4+A4
+@part Mão esquerda
+@clef F
+A3+F2 A3+F2 G3+C3 C3+F2 | A3+F2:h C3+F2:h | A3+F2 A3+F2 A3+F2 A3+F2
+D3+Bb2 C3+C3 F3+D3 F3+F2`;
+  const d = diagnosticar(H);
+  assert.deepEqual(d.map(x => [x.tipo, x.compasso, x.parte]), [['ritmo', 2, 'Mão direita'], ['harmonia', 3, 'Mão direita'], ['dissonancia', 4, 'Mão direita']]);
+  assert.match(d[1].msg, /Dó♯5 não forma acorde/); assert.equal(d[1].opcoes[0].rotulo, 'Trocar Dó♯5 por Dó5');
+  assert.deepEqual(d[0].opcoes.map(o => o.rotulo), ['Pôr ponto no acorde Fá4+Dó5 (mínima → mínima pontuada)', 'Prolongar o acorde Fá4+Lá4 (semínima → mínima)', 'Completar com pausa (semínima)']);
+  // aplicar: só o token muda, comentário e resto do texto intactos
+  const h1 = aplicarEdicoes(H, d[1].opcoes[0].edicoes);
+  assert.equal(h1.split('\n')[5], 'F4+C5 F4+C5 E4+C5 F4+A4 | F4+C5:h F4+A4 | F4+C5 F4+C5:h F4+A4 // comentário');
+  assert.equal(h1.replace('F4+C5:h F4+A4 |', '').length, H.replace('F4+C5:h F4+A4 |', '').length - 1);
+  const h2 = aplicarEdicoes(h1, diagnosticar(h1)[0].opcoes[2].edicoes);
+  assert.match(h2, /F4\+C5:h F4\+A4 r:q \|/);
+  const h3 = aplicarEdicoes(h2, diagnosticar(h2).find(x => x.tipo === 'dissonancia').opcoes[0].edicoes);
+  assert.deepEqual(diagnosticar(h3), []); assert.equal(parseTocata(h3).errors.length, 0);
+  // ritmo que sobra: tirar o ponto; oitava fora do lugar
+  const M = '@title m\n@time 3/4\n@key 0\n@part M\nC5 D5 E5 | G5 C4 G5 | E5:h. | E5 D5:q. C5:e. | C5:h';
+  const dm = diagnosticar(M);
+  assert.deepEqual(dm.map(x => [x.tipo, x.compasso]), [['oitava', 2], ['ritmo', 4]]);
+  assert.equal(dm[1].opcoes.length, 1); assert.match(aplicarEdicoes(M, dm[1].opcoes[0].edicoes), /E5 D5:q\. C5:e \| C5:h/);
+  assert.match(aplicarEdicoes(M, dm[0].opcoes[0].edicoes), /G5 C5 G5/);
+  // hino correto: nenhum alarme; tokens guardam linha e coluna
+  assert.deepEqual(diagnosticar('@title L\n@time 4/4\n@key 0\n@part S\nE4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | E4:q. D4:e D4:h\n@part B\nC3 C3 F2 E2 | B2 B2 C3 G2 | A2 A2 G2 C3 | G2 G2 G2:h'), []);
+  const tk = tokensDoTexto('@part X\nC4  D4:h | E4').parts[0].measures;
+  assert.deepEqual(tk.map(m => m.tokens.map(t => [t.col, t.len, t.dur])), [[[0, 2, 1], [4, 4, 2]], [[11, 2, 1]]]);
 });
 console.log(`\n${n} testes de música ok`);

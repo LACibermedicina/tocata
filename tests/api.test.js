@@ -252,6 +252,28 @@ async function esperarImportacao(j, id) {
     assert.deepEqual((await req(prof, 'GET', '/api/playlists')).b.playlists.find(p => p.id === pl.id).itens, []);
     await req(prof, 'DELETE', `/api/playlists/${pl.id}`); await req(prof, 'DELETE', `/api/partituras/${c}`); await req(ana, 'DELETE', `/api/partituras/${alheia}`);
   });
+  await t('verificação: lidas por IA nascem não verificadas; aprovar marca, audita e sobrevive à edição', async () => {
+    if (!comIA) return;
+    const r = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 coletanea'), { 'content-type': 'application/pdf', 'x-arquivo': 'verif.pdf' });
+    const imp = await esperarImportacao(prof, r.b.id);
+    const lista = (await req(prof, 'GET', '/api/partituras')).b.minhas.filter(p => p.importacao_id === r.b.id);
+    assert.equal(lista.length, 2); assert.ok(lista.every(p => p.verificada === 0 && p.verificada_em === null));
+    assert.equal(typeof lista[0].resumo.pontos, 'number');
+    const id = lista[0].id;
+    const v = await req(prof, 'PUT', `/api/partituras/${id}`, { verificada: true });
+    assert.equal(v.b.verificada, 1); assert.ok(v.b.verificada_em);
+    assert.equal((await req(prof, 'PUT', `/api/partituras/${id}`, { titulo: 'Novo nome' })).b.verificada, 1); // editar não desfaz
+    assert.equal((await req(ana, 'PUT', `/api/partituras/${id}`, { verificada: true })).s, 404);
+    assert.equal((await req(prof, 'PUT', `/api/partituras/${id}`, { verificada: false })).b.verificada, 0);
+    // adaptação/fusão de uma não verificada continua não verificada; criada à mão não se aplica
+    const nova = await req(prof, 'POST', '/api/partituras', { titulo: 'Adaptada', texto: '@part M\nC4 D4 E4 F4', verificada: false });
+    const manual = await req(prof, 'POST', '/api/partituras', { titulo: 'Manual', texto: '@part M\nC4 D4 E4 F4' });
+    const todas = (await req(prof, 'GET', '/api/partituras')).b.minhas;
+    assert.equal(todas.find(p => p.id === nova.b.id).verificada, 0); assert.equal(todas.find(p => p.id === manual.b.id).verificada, null);
+    const aud = (await req(root, 'GET', '/api/admin/auditoria?acao=transcricao_verificada')).b.registros;
+    assert.ok(aud.some(x => x.detalhe === String(id)));
+    await req(prof, 'POST', '/api/partituras/lote', { acao: 'excluir', ids: [...lista.map(p => p.id), nova.b.id, manual.b.id] });
+  });
   let plId;
   await t('playlists: criar, validar itens, reordenar e proteger', async () => {
     const itens = [...musicas.map(String).reverse(), 'demo:ode', '99999999', String(pid), String(ppid), 'demo:ode'];

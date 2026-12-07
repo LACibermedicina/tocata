@@ -25,6 +25,7 @@ const st = {
   score: null, text: '', song: null, instId: store.get('inst', 'recorder'), partIdx: 0, transpose: 0,
   speed: 1, loopA: 1, loopB: 1, repeat: false, wait: false, view: 'fall', guide: true, accomp: true, metronome: true,
   level: store.get('level', 'intermediario'), input: 'sim', latency: store.get('latency', 120), a4: 440, names: store.get('names', 'solf'),
+  staffShow: store.get('staffShow', 'all'), // partitura: all (todas as pautas) | part (só a parte escolhida) | voice (só a voz tocada)
   mode: 'idle', // idle | practice | listen | review
   lastStats: null
 };
@@ -75,7 +76,8 @@ function prepare() {
   judge.on(onJudge);
   session = { shift, all, targets, others, sA, sB, bps, sim: null, simIdx: 0, iter: 0, cur: null, next: null, waitBeat: sA, lastT: performance.now(), done: false };
   const view = st.view === 'highway' && !inst.strings ? 'fall' : st.view;
-  stage.setup({ targets, others: others.map(n => ({ ...n })), instId: st.instId, score: sc, mode: view, names: st.names === 'en' ? 'en' : 'solf', transpDisplay: inst.transp ? -inst.transp : 0 });
+  stage.setup({ targets, others: others.map(n => ({ ...n })), instId: st.instId, score: sc, mode: view, names: st.names === 'en' ? 'en' : 'solf', transpDisplay: inst.transp ? -inst.transp : 0, staffShow: st.staffShow, partIdx: st.partIdx, shift });
+  $('#staff-show-ctl').hidden = view !== 'staff';
   const r = partRange(part);
   fing3d.setInstrument(st.instId, [r[0] + shift, r[1] + shift]);
   updateNow(targets[0] || null, targets[1] || null, null, true);
@@ -83,7 +85,7 @@ function prepare() {
   $('#overlay').hidden = false; $('#overlay-text').textContent = t('pressPlay');
   $('#hud-measure').textContent = `${st.loopA}/${sc.measures}`;
   $('#piece-title').textContent = sc.title;
-  $('#piece-sub').textContent = [sc.composer, `${Math.round(sc.tempo * st.speed)} bpm`, `${sc.timeSig[0]}/${sc.timeSig[1]}`, `${sc.measures} ${t('measure').toLowerCase()}s`].filter(Boolean).join(' · ');
+  $('#piece-sub').textContent = [sc.composer, `${Math.round(sc.tempo * st.speed)} bpm`, `${sc.timeSig[0]}/${sc.timeSig[1]}`, `${sc.measures} ${t('measure').toLowerCase()}s`, st.song?.verificada === 0 ? t('unverified') : ''].filter(Boolean).join(' · ');
   $('#view-name').textContent = t(view === 'highway' ? 'highway' : view === 'staff' ? 'staff' : 'fall');
   $('#inst-title').textContent = inst.name[getLang()] || inst.name.pt;
   const outside = all.filter(n => n.midi < inst.lo || n.midi > inst.hi).length;
@@ -220,10 +222,15 @@ function frame() {
   else if (keyState.live && nowMs - keyState.live.at < 400) stage.detected = keyState.live;
   else { stage.detected = null; if (INSTRUMENTS[st.instId].view === 'voice' && !micState.live) fing3d.setLivePitch(null); }
   if (INSTRUMENTS[st.instId].view === 'voice' && stage.detected && !micState.live) fing3d.setLivePitch(stage.detected.midi);
-  const mi = st.score.measureStarts.filter(m => m <= beat + 1e-6).length || 1;
+  // o que aparece na tela acompanha o que se OUVE: o som sai do alto-falante depois do relógio do áudio
+  // (latência de saída: ~10–40 ms com fio, 150–300 ms no Bluetooth). O julgamento continua no relógio do áudio.
+  const tocando = (st.mode === 'listen' || st.mode === 'review' || (st.mode === 'practice' && !st.wait)) && (transport?.playing || st.mode === 'review');
+  const atraso = tocando ? ((actx.outputLatency || 0) + (actx.baseLatency || 0)) * session.bps : 0;
+  const visto = beat - atraso;
+  const mi = st.score.measureStarts.filter(m => m <= visto + 1e-6).length || 1;
   if (section !== 'praticar') return;
   $('#hud-measure').textContent = `${Math.max(1, mi)}/${st.score.measures}`;
-  stage.draw(beat, session.bps, dt);
+  stage.draw(visto, session.bps, dt);
 }
 function simPlay(midi, cents) {
   if (!synth) return;
@@ -599,6 +606,8 @@ function bind() {
   $('#latency').addEventListener('input', e => { st.latency = +e.target.value; $('#latency-v').textContent = st.latency; store.set('latency', st.latency); });
   $('#a4').addEventListener('change', e => { st.a4 = Math.max(415, Math.min(466, +e.target.value || 440)); if (synth) synth.a4 = st.a4; });
   $('#names').addEventListener('change', e => { st.names = e.target.value; store.set('names', st.names); prepare(); });
+  $('#staff-show').value = st.staffShow;
+  $('#staff-show').addEventListener('change', e => { st.staffShow = e.target.value; store.set('staffShow', st.staffShow); prepare(); });
   $('#transpose').addEventListener('change', e => { st.transpose = Math.max(-24, Math.min(24, parseInt(e.target.value, 10) || 0)); stopAll(true); prepare(); });
   $('#flags').addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) relang(b.dataset.lang); });
   // seções

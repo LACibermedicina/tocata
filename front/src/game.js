@@ -1,5 +1,5 @@
 // Tocata — palco do jogo em Canvas: fall notes, pista por corda e partitura rolante
-import { pcColor, midiName, NAMES_SOLF, NAMES_EN } from './music.js';
+import { pcColor, midiName, NAMES_SOLF, NAMES_EN, transposeKey } from './music.js';
 import { INSTRUMENTS, RECORDER } from './instruments.js';
 
 const isBlack = m => [1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12);
@@ -21,8 +21,9 @@ export class Stage {
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     this.layout();
   }
-  setup({ targets, others = [], instId, score, mode, names, transpDisplay = 0 }) {
+  setup({ targets, others = [], instId, score, mode, names, transpDisplay = 0, staffShow = 'all', partIdx = 0, shift = 0 }) {
     this.targets = targets; this.others = others; this.inst = INSTRUMENTS[instId]; this.score = score;
+    this.staffShow = staffShow; this.partIdx = partIdx; this.shift = shift;
     this.mode = mode || this.mode; this.names = names || this.names; this.transpDisplay = transpDisplay;
     this.fx = [];
     this.layout();
@@ -77,7 +78,7 @@ export class Stage {
   flashTarget(t, kind, text) {
     const x = this.mode === 'staff' ? this.W * 0.25 : this.xOf(t.midi, t.fing);
     if (x == null) return;
-    this.burst(x, this.mode === 'staff' ? this.staffY(t.midi) : this.hitY, STATE_COL[kind] || '#fff', text);
+    this.burst(x, this.mode === 'staff' ? (this.staffShow === 'voice' ? this.staffY(t.midi) : this.yNaPauta(t.midi)) : this.hitY, STATE_COL[kind] || '#fff', text);
   }
   draw(beat, bps, dt) {
     const c = this.ctx, W = this.W, H = this.H;
@@ -85,7 +86,7 @@ export class Stage {
     const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#120e24'); g.addColorStop(1, '#221a3e');
     c.fillStyle = g; c.fillRect(0, 0, W, H);
     if (!this.inst) return;
-    if (this.mode === 'staff') this.drawStaff(beat, bps); else this.drawFall(beat, bps);
+    if (this.mode === 'staff') { if (this.staffShow === 'voice') this.drawStaff(beat, bps); else this.drawSistema(beat); } else this.drawFall(beat, bps);
     // efeitos
     for (const f of this.fx) {
       f.life -= dt; f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 300 * dt * (f.text ? 0 : 1);
@@ -258,5 +259,124 @@ export class Stage {
     }
     c.fillStyle = 'rgba(255,90,106,0.85)'; c.fillRect(playX - 1.5, mid - gap * 5, 3, gap * 10);
     if (this.detected) { const y = this.staffY(this.detected.midi); c.fillStyle = this.detected.ok ? '#169b62' : '#6a4ba1'; c.beginPath(); c.arc(playX, y, gap * 0.45, 0, 7); c.fill(); }
+  }
+
+  // ---------- partitura completa: todas as pautas (ou só a parte escolhida), acordes, claves e armadura ----------
+  pautasVisiveis() {
+    const ps = (this.score?.parts || []).map((p, i) => ({ p, i })).filter(x => x.p.notes.length);
+    return this.staffShow === 'part' ? ps.filter(x => x.i === this.partIdx) : ps;
+  }
+  sistemaGeom() {
+    const ps = this.pautasVisiveis(), n = Math.max(1, ps.length);
+    const gap = Math.max(5, Math.min(13, (this.H - 24) / (n * 11)));
+    const alto = gap * 11, topo = (this.H - alto * n) / 2;
+    return ps.map((x, k) => {
+      const notas = x.p.notes, med = notas.length ? notas.map(q => q.midi).sort((a, b) => a - b)[notas.length >> 1] : 67;
+      return { ...x, gap, mid: topo + alto * k + alto / 2, clef: x.p.clef || (med < 57 ? 'F' : 'G'), minha: x.i === this.partIdx };
+    });
+  }
+  // posição vertical de uma altura numa pauta (clave de sol, fá ou dó)
+  yPauta(m, st, transp = 0) {
+    const ref = st.clef === 'G' ? 4 * 7 + 6 : st.clef === 'F' ? 3 * 7 + 1 : 4 * 7 + 0; // linha do meio: Si4, Ré3, Dó4
+    return st.mid - (this.diatonic(m + transp).idx - ref) * st.gap / 2;
+  }
+  yNaPauta(midi) {
+    const st = this.sistemaGeom().find(x => x.minha) || this.sistemaGeom()[0];
+    return st ? this.yPauta(midi - this.shift, st, st.minha ? this.transpDisplay : 0) : this.H / 2;
+  }
+  drawSistema(beat) {
+    const c = this.ctx, W = this.W, H = this.H;
+    const sts = this.sistemaGeom();
+    if (!sts.length) return;
+    const gap = sts[0].gap;
+    const px = Math.max(60, Math.min(150, W / 7)), playX = W * 0.25, x0 = gap * 9;
+    const xOfB = b => playX + (b - beat) * px;
+    const kf = this.score?.keyFifths || 0;
+    // estado de cada nota tocada (alvo) pela posição na parte escolhida
+    const estado = new Map(this.targets.map(t => [`${t.start.toFixed(4)}|${t.midi - this.shift}`, t.state]));
+    c.fillStyle = '#fbfaf6'; c.fillRect(0, sts[0].mid - gap * 5, W, sts.at(-1).mid - sts[0].mid + gap * 10);
+    for (const st of sts) {
+      const { mid } = st, tr = st.minha ? this.transpDisplay : 0;
+      if (st.minha && sts.length > 1) { c.fillStyle = 'rgba(124,92,214,0.10)'; c.fillRect(0, mid - gap * 4.4, W, gap * 8.8); }
+      c.strokeStyle = '#3a3550'; c.lineWidth = 1;
+      for (let i = -2; i <= 2; i++) { c.beginPath(); c.moveTo(0, mid + i * gap); c.lineTo(W, mid + i * gap); c.stroke(); }
+      // nome da pauta
+      c.font = `${st.minha ? 700 : 600} ${Math.max(9, gap * 0.95)}px Inter, sans-serif`; c.textAlign = 'left';
+      c.fillStyle = st.minha ? '#5b3fc4' : '#8a84a3';
+      c.fillText(st.p.name + (st.minha && this.shift ? ` (${this.shift > 0 ? '+' : ''}${this.shift / 12 === Math.round(this.shift / 12) ? (this.shift / 12) + ' 8ª' : this.shift + ' st'})` : ''), 4, mid - gap * 2.7);
+      // notas (desenhadas antes da clave, que fica por cima num fundo claro)
+      const grupos = new Map();
+      for (const n of st.p.notes) { const x = xOfB(n.start); if (x < x0 - 10 || x > W + 20) continue; const k = n.start.toFixed(4); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(n); }
+      for (const [k, ns] of grupos) {
+        const x = xOfB(+k);
+        const ys = ns.map(n => this.yPauta(n.midi, st, tr)).sort((a, b) => a - b);
+        const sobe = (ys[0] + ys.at(-1)) / 2 > mid;
+        let ultimoY = null;
+        for (const n of ns.slice().sort((a, b) => b.midi - a.midi)) {
+          const y = this.yPauta(n.midi, st, tr), estN = st.minha ? estado.get(`${n.start.toFixed(4)}|${n.midi}`) : undefined;
+          const col = estN && estN !== 'pending' ? { perfect: '#169b62', good: '#c99400', wrong: '#d92d3e', miss: '#d92d3e' }[estN] : st.minha ? '#17122b' : '#4d4866';
+          c.strokeStyle = '#3a3550'; c.lineWidth = 1;
+          for (let ly = mid + gap * 3; ly <= y + 1; ly += gap) { c.beginPath(); c.moveTo(x - gap, ly); c.lineTo(x + gap, ly); c.stroke(); }
+          for (let ly = mid - gap * 3; ly >= y - 1; ly -= gap) { c.beginPath(); c.moveTo(x - gap, ly); c.lineTo(x + gap, ly); c.stroke(); }
+          const dx = ultimoY != null && Math.abs(y - ultimoY) < gap * 0.6 ? gap * 1.15 : 0; // segunda: cabeça ao lado
+          ultimoY = dx ? null : y;
+          c.fillStyle = col; c.strokeStyle = col; c.lineWidth = 1.5;
+          c.save(); c.translate(x + dx, y); c.rotate(-0.35); c.beginPath(); c.ellipse(0, 0, gap * 0.62, gap * 0.44, 0, 0, 7);
+          if (n.dur >= 2) c.stroke(); else c.fill(); c.restore();
+          if ([1.5, 3, 0.75].some(d => Math.abs(n.dur - d) < 1e-3)) { c.beginPath(); c.arc(x + dx + gap, y - 2, Math.max(1.5, gap * 0.16), 0, 7); c.fill(); }
+          const ac = this.acidente(n.midi + tr, tr ? transposeKey(kf, tr) : kf);
+          if (ac) { c.font = `${gap * 1.5}px serif`; c.textAlign = 'right'; c.fillText(ac, x - gap * 0.75, y + gap * 0.5); }
+          if (st.minha && n.lyric) { c.fillStyle = '#5b5577'; c.font = `600 ${Math.max(9, gap)}px Inter, sans-serif`; c.textAlign = 'center'; c.fillText(n.lyric, x, mid + gap * 4.2); }
+        }
+        const dmin = Math.min(...ns.map(n => n.dur));
+        if (dmin < 4) {
+          const colH = st.minha ? '#17122b' : '#4d4866';
+          c.strokeStyle = colH; c.lineWidth = 1.4;
+          const sx = x + (sobe ? gap * 0.58 : -gap * 0.58), y1 = sobe ? ys.at(-1) : ys[0], y2 = sobe ? ys[0] - gap * 3.2 : ys.at(-1) + gap * 3.2;
+          c.beginPath(); c.moveTo(sx, y1); c.lineTo(sx, y2); c.stroke();
+          const flags = dmin <= 0.25 + 1e-3 ? 2 : dmin <= 0.5 + 1e-3 ? 1 : 0;
+          for (let f = 0; f < flags; f++) { const fy = y2 + (sobe ? f * gap * 0.8 : -f * gap * 0.8); c.beginPath(); c.moveTo(sx, fy); c.quadraticCurveTo(sx + gap, fy + (sobe ? gap : -gap), sx + gap * 0.6, fy + (sobe ? gap * 2 : -gap * 2)); c.stroke(); }
+        }
+      }
+      // clave e armadura fixas à esquerda
+      c.fillStyle = '#fbfaf6'; c.fillRect(0, mid - gap * 2.4, x0 - 6, gap * 4.8);
+      if (st.minha && sts.length > 1) { c.fillStyle = 'rgba(124,92,214,0.10)'; c.fillRect(0, mid - gap * 2.4, x0 - 6, gap * 4.8); }
+      c.strokeStyle = '#3a3550'; c.lineWidth = 1;
+      for (let i = -2; i <= 2; i++) { c.beginPath(); c.moveTo(0, mid + i * gap); c.lineTo(x0 - 6, mid + i * gap); c.stroke(); }
+      c.fillStyle = '#17122b'; c.font = `${gap * 4.2}px serif`; c.textAlign = 'left';
+      c.fillText(st.clef === 'G' ? '𝄞' : st.clef === 'F' ? '𝄢' : '𝄡', 2, mid + (st.clef === 'G' ? gap * 1.45 : st.clef === 'F' ? gap * 0.9 : gap * 1.5));
+      this.armadura(st, tr ? transposeKey(kf, tr) : kf, gap * 3.1);
+    }
+    // barras de compasso atravessando o sistema
+    (this.score?.measureStarts || []).forEach((m, i) => {
+      const x = xOfB(m); if (x < x0 || x > W) return;
+      c.strokeStyle = '#3a3550'; c.lineWidth = 1;
+      for (const st of sts) { c.beginPath(); c.moveTo(x - 6, st.mid - gap * 2); c.lineTo(x - 6, st.mid + gap * 2); c.stroke(); }
+      c.fillStyle = '#8a84a3'; c.font = `600 ${Math.max(9, gap * 0.85)}px Inter, sans-serif`; c.textAlign = 'left'; c.fillText(String(i + 1), x - 4, sts[0].mid - gap * 2 - 4);
+    });
+    c.fillStyle = 'rgba(255,90,106,0.85)'; c.fillRect(playX - 1.5, sts[0].mid - gap * 4, 3, sts.at(-1).mid - sts[0].mid + gap * 8);
+    if (this.detected) {
+      const y = this.yNaPauta(this.detected.midi);
+      c.fillStyle = this.detected.ok ? '#169b62' : '#6a4ba1'; c.beginPath(); c.arc(playX, y, gap * 0.45, 0, 7); c.fill();
+    }
+  }
+  // acidente a mostrar, considerando a armadura (sem memória dentro do compasso)
+  acidente(m, kf) {
+    const { idx, acc } = this.diatonic(m);
+    const passo = ((idx % 7) + 7) % 7; // 0=Dó … 6=Si
+    const ordemS = [3, 0, 4, 1, 5, 2, 6], ordemB = [6, 2, 5, 1, 4, 0, 3];
+    const naArmadura = kf > 0 ? (ordemS.slice(0, kf).includes(passo) ? 1 : 0) : kf < 0 ? (ordemB.slice(0, -kf).includes(passo) ? -1 : 0) : 0;
+    if (acc === naArmadura) return '';
+    return acc > 0 ? '♯' : acc < 0 ? '♭' : '♮';
+  }
+  armadura(st, kf, x0) {
+    if (!kf) return;
+    const c = this.ctx, g = st.gap;
+    // posições (índice diatônico) na clave de sol; fá e dó deslocam
+    const S = [5 * 7 + 3, 5 * 7 + 0, 5 * 7 + 4, 5 * 7 + 1, 4 * 7 + 5, 5 * 7 + 2, 4 * 7 + 6], B = [4 * 7 + 6, 5 * 7 + 2, 4 * 7 + 5, 5 * 7 + 1, 4 * 7 + 4, 5 * 7 + 0, 4 * 7 + 3];
+    const desloc = st.clef === 'F' ? -14 : st.clef === 'C' ? -7 : 0, ref = 4 * 7 + 6;
+    const lista = (kf > 0 ? S : B).slice(0, Math.abs(kf));
+    c.fillStyle = '#17122b'; c.font = `${g * 1.5}px serif`; c.textAlign = 'left';
+    lista.forEach((d, k) => { const y = st.mid - (d + desloc - ref) * g / 2; c.fillText(kf > 0 ? '♯' : '♭', x0 + k * g * 0.75, y + g * 0.5); });
   }
 }

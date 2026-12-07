@@ -1,6 +1,6 @@
 // Tocata — biblioteca de músicas e playlists. Dois armazenamentos com a mesma interface:
 // LocalLibrary (protótipo/sem conta: localStorage deste navegador) e ServerLibrary (tocata.m3d.pro: SQLite no servidor).
-import { parseTocata, summarize, toTocata } from './music.js';
+import { parseTocata, summarize, toTocata, diagnosticar } from './music.js';
 import { parseMusicXML } from './importers.js';
 import { DEMOS } from './demos.js';
 
@@ -11,7 +11,7 @@ const now = () => new Date().toISOString();
 export function analyse(text) {
   if (/^\s*</.test(text)) { const sc = parseMusicXML(text); text = toTocata(sc); }
   const { score, errors } = parseTocata(text);
-  return { text, score, errors, summary: score.parts.some(p => p.notes.length) ? summarize(score, errors) : null };
+  return { text, score, errors, summary: score.parts.some(p => p.notes.length) ? { ...summarize(score, errors), pontos: diagnosticar(text).length } : null };
 }
 const demoSongs = (() => {
   let cache = null;
@@ -41,16 +41,18 @@ export class LocalLibrary {
     if (id.startsWith(DEMO)) return demoSongs().find(s => s.id === id)?.text || '';
     return this._songs().find(s => s.id === id)?.text || '';
   }
-  async add({ title, composer, text, origin = '', pages = '', importId = null }) {
+  async add({ title, composer, text, origin = '', pages = '', importId = null, verificada = null }) {
     const a = analyse(text);
     if (!a.summary) throw new Error('Nenhuma nota encontrada.');
-    const s = { id: uid('l'), title: title || a.score.title, composer: composer ?? a.score.composer, origin, text: a.text, summary: a.summary, pages: pages || a.score.pages || '', importId, review: a.errors.length, createdAt: now() };
+    const s = { id: uid('l'), title: title || a.score.title, composer: composer ?? a.score.composer, origin, text: a.text, summary: a.summary, pages: pages || a.score.pages || '', importId, review: a.errors.length, createdAt: now(), verificada: verificada === false ? 0 : verificada ? 1 : null };
     const all = this._songs(); all.unshift(s); LS.set('lib.songs', all);
     return { ...s, kind: 'mine' };
   }
-  async update(id, { text, title }) {
+  async update(id, { text, title, verificada }) {
     const all = this._songs(), s = all.find(x => x.id === id);
     if (!s) throw new Error('Música não encontrada.');
+    if (verificada != null) { s.verificada = verificada ? 1 : 0; s.verificadaEm = verificada ? now() : null; }
+    if (text == null) { LS.set('lib.songs', all); return { ...s, kind: 'mine' }; }
     const a = analyse(text);
     if (!a.summary) throw new Error('Nenhuma nota encontrada.');
     Object.assign(s, { text: a.text, title: title || a.score.title || s.title, composer: a.score.composer || s.composer, summary: a.summary, review: a.errors.length, pages: a.score.pages || s.pages });
@@ -101,7 +103,7 @@ async function api(metodo, rota, corpo, extra = {}) {
   if (!r.ok) throw Object.assign(new Error(j.erro || ([502, 503, 504].includes(r.status) ? 'O servidor está reiniciando (atualização). Tente de novo em um minuto.' : `Erro ${r.status}`)), { status: r.status, passageiro: !j.erro && [502, 503, 504].includes(r.status) });
   return j;
 }
-const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '', tags: kind === 'mine' ? (p.etiquetas || []) : [] });
+const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '', tags: kind === 'mine' ? (p.etiquetas || []) : [], verificada: p.verificada ?? null, verificadaEm: p.verificada_em || null });
 
 export class ServerLibrary {
   constructor() { this.kind = 'server'; }
@@ -118,13 +120,13 @@ export class ServerLibrary {
     if (/^\s*</.test(tx)) tx = analyse(tx).text; // MusicXML vindo de um serviço OMR externo
     return tx;
   }
-  async add({ title, composer, text, origin = '', pages = '' }) {
-    const r = await api('POST', 'api/partituras', { titulo: title, compositor: composer, texto: text, origem: origin, paginas: pages });
-    return { id: String(r.id), title: r.titulo, composer: composer || '', origin, kind: 'mine', summary: r.resumo, pages, importId: null, review: r.revisar, createdAt: now() };
+  async add({ title, composer, text, origin = '', pages = '', verificada = null }) {
+    const r = await api('POST', 'api/partituras', { titulo: title, compositor: composer, texto: text, origem: origin, paginas: pages, ...(verificada === false ? { verificada: false } : {}) });
+    return { id: String(r.id), title: r.titulo, composer: composer || '', origin, kind: 'mine', summary: r.resumo, pages, importId: null, review: r.revisar, createdAt: now(), verificada: verificada === false ? 0 : null };
   }
-  async update(id, { text, title }) {
-    const r = await api('PUT', `api/partituras/${id}`, { texto: text, ...(title ? { titulo: title } : {}) });
-    return { id, title: r.titulo, summary: r.resumo, review: r.revisar };
+  async update(id, { text, title, verificada }) {
+    const r = await api('PUT', `api/partituras/${id}`, { ...(text != null ? { texto: text } : {}), ...(title ? { titulo: title } : {}), ...(verificada != null ? { verificada: !!verificada } : {}) });
+    return { id, title: r.titulo, summary: r.resumo, review: r.revisar, verificada: r.verificada };
   }
   async remove(id) { await api('DELETE', `api/partituras/${id}`); }
   async bulk(acao, ids, etiquetas = []) { return api('POST', 'api/partituras/lote', { acao, ids: ids.map(Number), etiquetas }); }
