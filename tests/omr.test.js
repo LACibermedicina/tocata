@@ -20,9 +20,10 @@ const srv = http.createServer((rq, rs) => {
       return env(200, { candidates: [{ content: { parts: [{ text: '```\n' + NOTAS + '\n```' }] }, finishReason: 'STOP' }] });
     }
     // compatíveis com OpenAI: /openai (exige chave), /polli (com ou sem chave), /quebrado (sempre 500)
-    m = rq.url.match(/^\/(openai|polli|quebrado)\/chat\/completions$/);
+    m = rq.url.match(/^\/(openai|polli|quebrado|prosa)\/chat\/completions$/);
     if (m) {
       if (m[1] === 'quebrado') return env(500, { error: { message: 'falha interna' } });
+      if (m[1] === 'prosa') return env(200, { choices: [{ message: { content: 'Este hinário contém 120 hinos para canto e piano. Não consigo transcrever.' }, finish_reason: 'stop' }] });
       if (m[1] === 'openai' && rq.headers.authorization !== 'Bearer sk-openai') return env(401, { error: { message: 'Incorrect API key' } });
       return env(200, { choices: [{ message: { content: NOTAS }, finish_reason: 'stop' }] });
     }
@@ -92,8 +93,18 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
     await t('todos falham: mensagem lista cada motor, sem vazar chaves', async () => {
       config({ AI_ORDER: 'gemini,openai_alt', GEMINI_API_KEY: 'AQ.segredo-xyz', GEMINI_BASE_URL: B + '/gemini', OPENAI_ALT_API_KEY: 'sk-segredo-abc', OPENAI_ALT_BASE_URL: B + '/quebrado' });
       const e = await lerPartitura(PDF, 'application/pdf').catch(x => x);
-      assert.match(e.message, /todos os motores falharam \(gemini: API key not valid \| openai_alt: falha interna\)/);
+      assert.match(e.message, /nenhum motor conseguiu transcrever \(gemini: API key not valid \| openai_alt: falha interna\)/);
       assert.ok(!e.message.includes('segredo'));
+    });
+    await t('resposta sem notas não para a fila: validar() passa para o próximo provedor', async () => {
+      config({ AI_ORDER: 'openai_alt,pollinations', OPENAI_ALT_API_KEY: 'k', OPENAI_ALT_BASE_URL: B + '/prosa', POLLINATIONS_API_KEY: 'sk_polli', POLLINATIONS_BASE_URL: B + '/polli' });
+      const validar = r => /[A-G][#b]?\d/.test(r.texto);
+      const r = await lerPartitura(PDF, 'application/pdf', { validar });
+      assert.equal(r.motor, 'pollinations');
+      config({ AI_ORDER: 'openai_alt', OPENAI_ALT_API_KEY: 'k', OPENAI_ALT_BASE_URL: B + '/prosa' });
+      const e = await lerPartitura(PDF, 'application/pdf', { validar }).catch(x => x);
+      assert.match(e.message, /nenhuma nota encontrada \(openai_alt: respondeu, mas sem notas/);
+      assert.equal((await lerPartitura(PDF, 'application/pdf')).motor, 'openai_alt'); // sem validar, aceita
     });
   } finally { srv.close(); }
   console.log(`\n${n} testes de leitura por IA ok`);

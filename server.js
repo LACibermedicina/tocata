@@ -345,7 +345,7 @@ rota('POST', '/api/omr', async (req, res, { u, ip }) => {
   if (tipo === 'application/pdf' && dados.subarray(0, 5).toString() !== '%PDF-') return erro(res, 400, 'O arquivo não parece um PDF.');
   const nome = limpa(decodeURIComponent(String(req.headers['x-arquivo'] || 'partitura')), 120);
   try {
-    const r = await lerPartitura(dados, tipo);
+    const r = await lerPartitura(dados, tipo, { validar: temPartitura });
     auditar(u.id, 'omr', `${tipo} ${dados.length}B ${r.motor}`, ip);
     await musica;
     const pecas = r.formato === 'musicxml' ? [] : M.splitPieces(r.texto, { fallbackTitle: nome.replace(/\.[a-z0-9]+$/i, '') });
@@ -419,13 +419,19 @@ function proximo() {
     processar(id).catch(e => console.error('[importacao]', id, e)).finally(() => { ativos--; proximo(); });
   }
 }
+// a resposta da IA só vale se ao menos uma música tiver notas; senão o próximo provedor é tentado
+async function temPartitura(r) {
+  if (r.formato === 'musicxml') return true;
+  await musica;
+  return M.splitPieces(r.texto, { fallbackTitle: 'x' }).some(pc => analisar(pc.text).temNotas);
+}
 async function processar(id) {
   const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(id);
   if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
   db.prepare("UPDATE importacoes SET status='lendo' WHERE id=?").run(id);
   try {
     const buf = fs.readFileSync(arquivoDe(imp));
-    const r = await lerPartitura(buf, imp.tipo);
+    const r = await lerPartitura(buf, imp.tipo, { validar: temPartitura });
     await musica;
     if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
     const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';

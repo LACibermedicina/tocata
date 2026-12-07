@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.4.1-alpha — 2026-12-07
+- Corrige "nenhuma nota encontrada no arquivo" quando o primeiro provedor de IA respondia com algo que não é partitura (texto comum, só a letra, recusa): agora a resposta é validada dentro do fallback e, sem notas, o próximo provedor de `AI_ORDER` é tentado. A mensagem de erro final diz o que cada provedor fez, e o início da resposta descartada fica no log do servidor.
+
 ## v0.4.0-alpha — 2026-12-06
 - Leitura de partituras com vários provedores de IA, tentados em ordem (`AI_ORDER`) até um responder: Claude (Anthropic), **Gemini** (com modelos reserva em `GEMINI_FALLBACK_MODELS`), **OpenAI**, qualquer API compatível com OpenAI (`openai_alt`), **Pollinations** com chave e a camada gratuita da Pollinations (`AI_POLLINATIONS_ANON=true`). Todos com continuação de respostas longas; a mensagem de erro lista a falha de cada um, sem expor chaves.
 - `ADMIN_EMAIL` aparece como contato na ajuda de "Esqueci a senha".

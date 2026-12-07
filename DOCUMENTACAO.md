@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.4.0-alpha)
+# Tocata — documentação técnica (v0.4.1-alpha)
 
 ## 1. Estrutura
 ```
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/omr.test.js 6 (provedores simulados) · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/omr.test.js 7 (provedores simulados) · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -67,7 +67,7 @@ Durações `w h q e s t`, `.`/`..` pontuadas, `3` quiáltera; pausa `r:q`; acord
 
 
 ## 4.1 Provedores de IA (leitura de partituras)
-Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pollinations,pollinations_free`); entram só os configurados, e `OMR_URL` (Audiveris) vem sempre antes. Se um falha (chave, cota, sobrecarga, tempo), o próximo é tentado; a mensagem final lista o erro de cada um (sem as chaves). O motor usado fica na auditoria (`omr`, `importacao_concluida`).
+Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pollinations,pollinations_free`); entram só os configurados, e `OMR_URL` (Audiveris) vem sempre antes. Se um falha (chave, cota, sobrecarga, tempo) ou responde sem nenhuma nota reconhecível (texto comum, só a letra, recusa), o próximo é tentado; o início da resposta descartada vai para o log (`[omr] … resposta sem notas`); a mensagem final lista o erro de cada um (sem as chaves). O motor usado fica na auditoria (`omr`, `importacao_concluida`).
 
 | Nome em AI_ORDER | Variáveis | PDF | Observações |
 |---|---|---|---|
