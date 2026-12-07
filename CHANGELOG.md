@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.0-alpha — 2026-12-07
+Formação da partitura e adaptação para instrumento.
+- **Reconhecimento da formação:** a leitura por IA informa para que a partitura foi escrita ("Canto e piano", "Piano", "Coral SATB", "Flauta doce"…) e a clave de cada pauta; quando não informa, o Tocata deduz pelas alturas e pelos nomes das pautas. A lista mostra a formação com as claves (ex.: "Canto e piano 𝄞𝄢") e a prática mostra a clave de cada pauta.
+- **Adaptar para instrumento** (menu "…"): nova música para o instrumento escolhido, a partir da melodia (voz mais aguda, ex.: o soprano do hino), do baixo, de uma pauta ou de todas as pautas (piano), com a tonalidade ajustada para caber na extensão do instrumento (ou mantida, ou transposta à mão). Mostra a extensão resultante antes de criar; a prática abre direto no instrumento da adaptação.
+- Hinos a quatro vozes em duas pautas: a instrução de leitura pede as vozes como acordes, com o soprano sempre no topo da mão direita.
+- Testes: 16 de música (formação e adaptação).
+
 ## v0.5.0-alpha — 2026-12-07
 Hinários e coletâneas longas.
 - **Leitura em lotes:** PDFs longos são divididos (qpdf) em lotes de 4 páginas (`OMR_PAGINAS_POR_LOTE`) e lidos em sequência. Cada lote recebe as páginas reais do arquivo e a música em andamento, então um hino que continua na página seguinte segue como a mesma música, com as páginas somadas (ex.: 5-8). Antes, o arquivo inteiro ia numa chamada só e a IA inventava a divisão (ex.: um hinário de 103 hinos virou 196 "músicas" de 2 páginas).

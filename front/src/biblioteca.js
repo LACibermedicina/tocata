@@ -1,11 +1,12 @@
 // Tocata — Biblioteca: anexar partituras (transcrição automática; um PDF pode virar várias músicas), lista de músicas
 // em estilo playlist (Deezer/SoundCloud), playlists do usuário, revisão da transcrição e o player fixo.
-import { parseTocata, splitPieces, toTocata } from './music.js';
+import { parseTocata, splitPieces, toTocata, detectarFormacao, adaptar, parteDaMelodia, midiName, CLEF_SYMBOL } from './music.js';
+import { INSTRUMENTS, INSTRUMENT_ORDER } from './instruments.js';
 import { parseMusicXML, parseMXL, parseMIDI } from './importers.js';
 import { pdfToImages, imageFileToPage, detectOMR, transcribePages } from './omr.js';
 import { DEMO } from './library.js';
 import { coverSVG, mosaic, waveSVG } from './covers.js';
-import { t } from './i18n.js';
+import { t, getLang } from './i18n.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -76,6 +77,7 @@ export function createLibraryUI(app) {
   function chipsOf(s) {
     const c = [];
     if (s.review > 0) c.push(`<span class="chip warn">${esc(t('needsReview'))}</span>`);
+    if (s.summary?.formacao) c.push(`<span class="chip" title="${esc(t('writtenFor', { f: s.summary.formacao }))}">${esc(s.summary.formacao)}${s.summary.claves?.length ? ' ' + s.summary.claves.map(c => CLEF_SYMBOL[c] || '').join('') : ''}</span>`);
     if (s.kind === 'demo') c.push(`<span class="chip">${esc(t('demoChip'))}</span>`);
     if (s.kind === 'class' && s.classe) c.push(`<span class="chip">${esc(s.classe)}</span>`);
     if (s.origin) c.push(`<span class="chip">${esc(s.origin)}${s.pages ? ' · ' + esc(t('pageShort', { p: s.pages })) : ''}</span>`);
@@ -393,6 +395,55 @@ export function createLibraryUI(app) {
     if (id === L.currentId) { app.stop(); L.currentId = null; }
     await refresh();
   }
+  // nova música a partir desta, transcrita para o instrumento escolhido (melodia, baixo, uma pauta ou todas)
+  async function adaptSong(id) {
+    const s = L.songs.get(id);
+    const sc = parseTocata(await getText(id)).score;
+    if (s.title) sc.title = s.title;
+    const f = detectarFormacao(sc), lang = getLang();
+    const nomeInst = k => INSTRUMENTS[k].name[lang] || INSTRUMENTS[k].name.pt;
+    const ps = sc.parts.map((p, i) => ({ p, i })).filter(x => x.p.notes.length);
+    const mel = parteDaMelodia(sc);
+    const inicial = app.instrument?.() || INSTRUMENT_ORDER[0];
+    const pautas = f.pautas.map(x => `${CLEF_SYMBOL[x.clave]} ${x.nome}`).join(' · ');
+    const m = modal(`<h2>${esc(t('adaptTitle', { t: sc.title }))}</h2>
+      <p class="muted">${esc(t('writtenFor', { f: f.texto }))}${pautas ? ' — ' + esc(pautas) : ''}</p>
+      <form class="adapt">
+        <label>${esc(t('adaptInst'))}<select name="inst" class="inp">${INSTRUMENT_ORDER.map(k => `<option value="${k}"${k === inicial ? ' selected' : ''}>${esc(nomeInst(k))}</option>`).join('')}</select></label>
+        <label>${esc(t('adaptSource'))}<select name="fonte" class="inp"></select></label>
+        <label>${esc(t('adaptKey'))}<select name="transp" class="inp"><option value="auto">${esc(t('keyAuto'))}</option><option value="oitava">${esc(t('keyKeep'))}</option>${[-5, -4, -3, -2, -1, 1, 2, 3, 4, 5].map(n => `<option value="${n}">${esc(t('keyShift', { n: n > 0 ? '+' + n : n }))}</option>`).join('')}</select></label>
+        <p class="muted" role="status" data-prev></p>
+        <div class="acts"><button type="button" class="ghost" data-x="0">${esc(t('cancel'))}</button><button class="primary">${esc(t('adaptCreate'))}</button></div>
+      </form>`);
+    const fm = m.box.querySelector('form');
+    let atual = null;
+    const fontes = () => {
+      const inst = INSTRUMENTS[fm.inst.value], prev = fm.fonte.value;
+      const ops = [...(inst.poly && ps.length > 1 ? [['todas', t('srcAll')]] : []), ['melodia', t('srcMelody', { p: ps.length > 1 ? ': ' + mel.name : '' })], ...(ps.length > 1 ? [['baixo', t('srcBass')]] : []), ...(ps.length > 1 ? ps.map(x => [String(x.i), t('srcPart', { p: x.p.name })]) : [])];
+      fm.fonte.innerHTML = ops.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+      if (ops.some(o => o[0] === prev)) fm.fonte.value = prev;
+    };
+    const calc = () => {
+      const k = fm.inst.value, inst = { ...INSTRUMENTS[k], nome: nomeInst(k) };
+      const fonte = /^\d+$/.test(fm.fonte.value) ? +fm.fonte.value : fm.fonte.value;
+      const tr = /^-?\d+$/.test(fm.transp.value) ? +fm.transp.value : fm.transp.value;
+      atual = adaptar(sc, inst, { fonte, transpor: tr });
+      const sm = ((atual.semitons % 12) + 12) % 12, st = sm > 6 ? sm - 12 : sm;
+      m.box.querySelector('[data-prev]').textContent = atual.extensao ? t('adaptPreview', {
+        a: midiName(atual.extensao[0]), b: midiName(atual.extensao[1]),
+        k: st ? t('shifted', { n: st > 0 ? '+' + st : st }) : t('sameKey'), o: atual.fora ? t('someOut', { n: atual.fora }) : t('allFit')
+      }) : '';
+    };
+    fontes(); calc();
+    fm.addEventListener('change', e => { if (e.target.name === 'inst') fontes(); calc(); });
+    m.box.querySelector('[data-x="0"]').addEventListener('click', () => m.close());
+    fm.addEventListener('submit', async e => {
+      e.preventDefault();
+      const novo = await L.lib.add({ title: atual.score.title, composer: sc.composer || '', text: toTocata(atual.score), origin: s.origin || '', pages: s.pages || '' });
+      m.close(); await refresh();
+      toast(t('adaptCreated', { t: novo.title }), { label: t('practiceThis'), fn: () => practiceSong(novo.id) });
+    });
+  }
   async function exportSong(id) { if (await loadSong(id)) app.exportWav(); }
   async function addToPl(pl, id) {
     if (pl.items.includes(id)) return;
@@ -423,7 +474,7 @@ export function createLibraryUI(app) {
       items.push({ label: t('moveUp'), disabled: i <= 0, action: () => moveInPl(pl, id, -1) }, { label: t('moveDown'), disabled: i >= pl.items.length - 1, action: () => moveInPl(pl, id, 1) },
         { label: t('removeFromPl'), action: async () => { await L.lib.savePlaylist(pl.id, { items: pl.items.filter(x => x !== id) }); await refresh(); } });
     }
-    items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
+    items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('adaptTo'), action: () => adaptSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
     if (s.kind === 'mine') items.push('-', { label: t('deleteSong'), danger: true, action: () => deleteSong(id) });
     // músicas vindas de um PDF lido no servidor: reler o arquivo inteiro ou apagar todas de uma vez
     if (s.kind === 'mine' && /^\d+$/.test(String(s.importId || '')) && L.lib.rereadImport) {

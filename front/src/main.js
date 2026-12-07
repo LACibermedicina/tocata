@@ -1,5 +1,5 @@
 // Tocata — aplicação v0.2: seções (Biblioteca, Praticar, Progresso, Ajuda), player e estação de prática
-import { parseTocata, melodyLine, octaveFit, partRange, measureRange, midiName, hzToMidi } from './music.js';
+import { parseTocata, melodyLine, octaveFit, partRange, measureRange, midiName, hzToMidi, detectarFormacao, CLEF_SYMBOL } from './music.js';
 import { DEMOS } from './demos.js';
 import { INSTRUMENTS, INSTRUMENT_ORDER, fingeringFor, RECORDER_HOLES, FLUTE_KEY_NAMES, SAX_KEY_NAMES, CLAR_KEY_NAMES } from './instruments.js';
 import { Synth, Transport, renderWav } from './synth.js';
@@ -52,6 +52,8 @@ function loadSong(song, text) {
   if (srv) srv.markLoaded(song && /^\d+$/.test(song.id) ? song.id : null);
   st.score = score; st.text = text; st.song = song || null;
   st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1;
+  // adaptação feita para um instrumento (@instrument): a prática já abre nele, sem mudar a preferência salva
+  if (INSTRUMENTS[score.instrument] && score.instrument !== st.instId) { st.instId = score.instrument; $('#inst').value = st.instId; ajustarVista(); }
   $('#speed').value = 100; $('#speed-v').textContent = '100%'; $('#transpose').value = 0;
   renderPartSelect(); renderLoopSelects(); renderStudy();
   prepare();
@@ -528,9 +530,14 @@ function renderReport() {
 }
 
 // ---------- interface ----------
+function ajustarVista() {
+  const iv = INSTRUMENTS[st.instId];
+  if (st.view === 'highway' && !iv.strings) setView('fall'); else if (iv.strings && st.view === 'fall' && iv.view === 'frets') setView('highway');
+}
 function renderPartSelect() {
   const sel = $('#part');
-  sel.innerHTML = st.score.parts.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
+  const claves = new Map(detectarFormacao(st.score).pautas.map(x => [x.nome, x.clave]));
+  sel.innerHTML = st.score.parts.map((p, i) => `<option value="${i}">${claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] + ' ' : ''}${esc(p.name)}</option>`).join('');
   sel.value = st.partIdx;
   sel.closest('label').hidden = st.score.parts.length < 2;
 }
@@ -628,6 +635,7 @@ const app = {
   on(ev, fn) { (hooks[ev] ||= []).push(fn); },
   hasScore: () => !!st.score,
   currentSongId: () => st.song?.id || null,
+  instrument: () => st.instId,
   getState: () => st,
   loadSong,
   mode: () => st.mode,

@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -122,5 +122,53 @@ ok('resumo da música: duração, contorno e cores', () => {
   assert.ok(r.secs > 10 && r.secs < 120); assert.ok(r.contour.every(v => v >= 0 && v <= 1));
   assert.ok(r.pcs.length >= 1 && r.pcs.length <= 3); assert.equal(r.errors, 0);
   assert.match(toTocata({ ...score, pages: '2-3' }), /@pages 2-3/);
+});
+// hino para canto e piano em duas pautas (SATB): soprano+contralto na clave de sol, tenor+baixo na clave de fá
+const HINO = `@title 12 – Castelo Forte
+@instrumentation Canto e piano
+@time 4/4
+@key -1
+@part Mão direita
+@clef G
+F4+C5 F4+C5 E4+C5 F4+A4 | F4+C5:h F4+A4:h
+@part Mão esquerda
+@clef F
+A3+F2 A3+F2 G3+C3 C3+F2 | A3+F2:h C3+F2:h`;
+ok('formação: claves da leitura, deduzidas pelas alturas, e instrumento sugerido', () => {
+  const sc = parseTocata(HINO).score;
+  assert.deepEqual(sc.parts.map(p => p.clef), ['G', 'F']); assert.equal(sc.instrumentation, 'Canto e piano');
+  assert.deepEqual(detectarFormacao(sc), { texto: 'Canto e piano', pautas: [{ nome: 'Mão direita', clave: 'G' }, { nome: 'Mão esquerda', clave: 'F' }], sugerido: 'piano' });
+  // sem @clef e sem @instrumentation: duas pautas sol/fá viram "Piano"
+  const sem = parseTocata(HINO.replace(/@clef \w\n|@instrumentation.*\n/g, '').replace(/Mão direita/, 'P1').replace(/Mão esquerda/, 'P2')).score;
+  assert.deepEqual(detectarFormacao(sem), { texto: 'Piano', pautas: [{ nome: 'P1', clave: 'G' }, { nome: 'P2', clave: 'F' }], sugerido: 'piano' });
+  assert.equal(detectarFormacao(parseTocata('@part Soprano\nC5\n@part Contralto\nA4\n@part Tenor\nF4\n@part Baixo\nF3').score).texto, 'Coral SATB');
+  assert.equal(detectarFormacao(parseTocata('@part Melodia\nC5 D5 E5 F5').score).texto, 'Melodia');
+  const r = summarize(sc, []); assert.equal(r.formacao, 'Canto e piano'); assert.deepEqual(r.claves, ['G', 'F']);
+  // @clef e @instrumentation sobrevivem à divisão em músicas e à ida e volta pelo texto
+  const ida = splitPieces(HINO)[0].text; assert.match(ida, /@instrumentation Canto e piano/); assert.match(ida, /@part Mão esquerda\n@clef F/);
+  assert.deepEqual(parseTocata(toTocata(sc)).score.parts.map(p => p.clef), ['G', 'F']);
+});
+ok('adaptar: melodia (voz de cima) para flauta doce, baixo para violão, piano mantém as pautas', () => {
+  const sc = parseTocata(HINO).score;
+  const fl = adaptar(sc, { ...INSTRUMENTS.recorder, nome: 'Flauta doce soprano' });
+  assert.equal(fl.fora, 0); assert.equal(fl.score.parts.length, 1);
+  assert.deepEqual(fl.score.parts[0].notes.map(n => n.midi - fl.semitons), [72, 72, 72, 69, 72, 69]); // soprano do hino
+  assert.ok(fl.extensao[0] >= 72 && fl.extensao[1] <= 98);
+  const txt = toTocata(fl.score);
+  assert.match(txt, /@title 12 – Castelo Forte \(Flauta doce soprano\)/); assert.match(txt, /@instrument recorder/);
+  const vt = parseTocata(txt).score; assert.equal(vt.instrument, 'recorder'); assert.equal(vt.measures, 2);
+  const bx = adaptar(sc, { ...INSTRUMENTS.guitar, nome: 'Violão' }, { fonte: 'baixo', transpor: 'oitava' });
+  assert.deepEqual(bx.score.parts[0].notes.map(n => n.midi - bx.semitons), [41, 41, 48, 41, 41, 41]);
+  assert.equal(bx.semitons % 12, 0);
+  const pn = adaptar(sc, { ...INSTRUMENTS.piano, nome: 'Piano' }, { transpor: 'oitava' });
+  assert.deepEqual(pn.score.parts.map(p => [p.name, p.clef]), [['Mão direita', 'G'], ['Mão esquerda', 'F']]); assert.equal(pn.semitons, 0);
+  // transposição pedida: +2 semitons de Fá maior = Sol maior
+  const t2 = adaptar(sc, { ...INSTRUMENTS.flute, nome: 'Flauta' }, { transpor: 2 });
+  assert.equal(((t2.semitons % 12) + 12) % 12, 2); assert.equal(t2.score.keyFifths, 1);
+  assert.equal(transposeKey(-1, 2), 1); assert.equal(transposeKey(0, -2), -2); assert.equal(transposeKey(2, 0), 2);
+  // automático: prefere manter o tom quando cabe só mudando de oitava
+  const auto = adaptar(sc, { ...INSTRUMENTS.violin, nome: 'Violino' });
+  assert.equal(auto.semitons % 12, 0); assert.equal(auto.score.keyFifths, -1);
+  assert.equal(bassLine(sc.parts[1]).length, 6);
 });
 console.log(`\n${n} testes de música ok`);
