@@ -145,6 +145,7 @@ const S = {
   moveDown: ['Mover para baixo', 'Move down', 'Bajar', 'Sposta giù', 'Descendre'],
   playNext: ['Tocar em seguida', 'Play next', 'Reproducir a continuación', 'Riproduci dopo', 'Lire ensuite'],
   reviewNotes: ['Revisar transcrição', 'Review transcription', 'Revisar transcripción', 'Rivedi trascrizione', 'Revoir la transcription'],
+  serverRestarting: ['O servidor está reiniciando (atualização). A leitura continua lá; esta tela volta a acompanhar sozinha.', 'The server is restarting (update). The reading continues there; this screen will resume by itself.', 'El servidor se está reiniciando. La lectura continúa allí.', 'Il server si sta riavviando. La lettura continua lì.', 'Le serveur redémarre. La lecture continue là-bas.'],
   select: ['Selecionar', 'Select', 'Seleccionar', 'Seleziona', 'Sélectionner'],
   selectDone: ['Concluir seleção', 'Done selecting', 'Terminar selección', 'Fine selezione', 'Terminer la sélection'],
   selectX: ['Selecionar «{t}»', 'Select «{t}»', 'Seleccionar «{t}»', 'Seleziona «{t}»', 'Sélectionner «{t}»'],

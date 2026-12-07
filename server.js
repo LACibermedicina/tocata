@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   const add = (tabela, lista) => { const cols = new Set(db.prepare(`PRAGMA table_info(${tabela})`).all().map(c => c.name)); for (const [c, def] of lista) if (!cols.has(c)) db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${c} ${def}`); };
   add('usuarios', [['ultimo_login', 'TEXT'], ['senha_trocada_em', 'TEXT'], ['falhas_login', 'INTEGER NOT NULL DEFAULT 0'], ['bloqueado_ate', 'TEXT'], ['criado_por', 'INTEGER']]);
   add('sessoes', [['ip', 'TEXT'], ['agente', 'TEXT'], ['ultimo_uso', 'TEXT']]);
-  add('importacoes', [['progresso', 'TEXT']]);
+  add('importacoes', [['progresso', 'TEXT'], ['parcial', 'TEXT']]); // parcial: ponto de retomada da leitura em lotes
   add('partituras', [['etiquetas', 'TEXT']]); // v0.7: pastas (JSON com a lista de nomes) // v0.4.2: "páginas lidas/total" na leitura em lotes
   db.exec(`CREATE TABLE IF NOT EXISTS credenciais_temp(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE,
     tipo TEXT NOT NULL CHECK (tipo IN ('convite','redefinicao')), criado_por INTEGER, expira TEXT NOT NULL, usado_em TEXT, criado_em TEXT NOT NULL);
@@ -462,11 +462,13 @@ async function temPartitura(r) {
 async function processar(id) {
   const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(id);
   if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
-  db.prepare("UPDATE importacoes SET status='lendo', progresso=NULL, erro=NULL WHERE id=?").run(id);
+  db.prepare("UPDATE importacoes SET status='lendo', erro=NULL WHERE id=?").run(id);
+  let estado = null; try { estado = imp.parcial ? JSON.parse(imp.parcial) : null; } catch (e) { /* recomeça */ }
   try {
     const buf = fs.readFileSync(arquivoDe(imp));
     const r = await lerEmLotes(buf, imp.tipo, {
-      validar: temPartitura,
+      validar: temPartitura, estado,
+      aoSalvar: st => db.prepare('UPDATE importacoes SET parcial=? WHERE id=?').run(JSON.stringify(st), id),
       aoProgresso: ({ feitas, total }) => db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id)
     });
     await musica;
@@ -494,11 +496,11 @@ async function processar(id) {
     if (!n) throw new Error('nenhuma nota encontrada no arquivo');
     const aviso = [r.truncado ? 'Alguma resposta da IA foi cortada por tamanho: confira as músicas marcadas para revisar.' : '', pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : '',
       r.falhas?.length ? `Páginas não lidas: ${r.falhas.join(', ')} (use "Ler de novo o arquivo" quando os provedores de IA estiverem disponíveis).` : ''].filter(Boolean).join(' ') || null;
-    db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=? WHERE id=?").run(n, aviso, agora(), id);
+    db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL WHERE id=?").run(n, aviso, agora(), id);
     auditar(imp.dono_id, 'importacao_concluida', `${id}: ${n} música(s), ${r.motor}`, null);
   } catch (e) {
     console.error('[importacao]', id, e.message);
-    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=? WHERE id=?").run(limpa(e.message, 300), agora(), id);
+    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(limpa(e.message, 300), agora(), id);
   }
 }
 const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em,progresso';
@@ -554,7 +556,7 @@ rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
   if (!fs.existsSync(arquivoDe(imp))) return erro(res, 410, 'O arquivo original não está mais no servidor: anexe o PDF de novo.');
   if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor.');
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
-  db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, concluido_em=NULL WHERE id=?").run(imp.id);
+  db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, concluido_em=NULL WHERE id=?").run(imp.id);
   auditar(u.id, 'importacao_relida', String(imp.id), ip);
   enfileirar(imp.id);
   json(res, 202, { id: imp.id, status: 'na_fila' });

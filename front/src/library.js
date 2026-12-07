@@ -93,9 +93,12 @@ const limpaEt = a => [...new Set(a.map(x => String(x || '').trim().slice(0, 40))
 const BASE = () => window.TOCATA_BASE || './';
 async function api(metodo, rota, corpo, extra = {}) {
   const bin = corpo instanceof Blob;
-  const r = await fetch(BASE() + rota, { method: metodo, credentials: 'same-origin', headers: { 'X-Tocata': '1', ...(corpo && !bin ? { 'Content-Type': 'application/json' } : {}), ...extra }, body: corpo ? (bin ? corpo : JSON.stringify(corpo)) : undefined });
+  let r;
+  try { r = await fetch(BASE() + rota, { method: metodo, credentials: 'same-origin', headers: { 'X-Tocata': '1', ...(corpo && !bin ? { 'Content-Type': 'application/json' } : {}), ...extra }, body: corpo ? (bin ? corpo : JSON.stringify(corpo)) : undefined }); }
+  catch (e) { throw Object.assign(new Error('Sem conexão com o servidor.'), { status: 0, passageiro: true }); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.erro || `Erro ${r.status}`);
+  // 502/503/504 sem corpo do Tocata: o servidor está reiniciando (atualização) ou fora do ar por instantes
+  if (!r.ok) throw Object.assign(new Error(j.erro || ([502, 503, 504].includes(r.status) ? 'O servidor está reiniciando (atualização). Tente de novo em um minuto.' : `Erro ${r.status}`)), { status: r.status, passageiro: !j.erro && [502, 503, 504].includes(r.status) });
   return j;
 }
 const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '', tags: kind === 'mine' ? (p.etiquetas || []) : [] });

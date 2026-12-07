@@ -148,6 +148,19 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-8']);
         assert.match(pc[1].text, /G4 G4 G4 G4\nA4 A4 A4 A4/);
       });
+      await t('retomada: depois de um reinício a leitura continua do último lote salvo', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes' });
+        const salvos = [];
+        const cheio = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4, aoSalvar: e => salvos.push(JSON.parse(JSON.stringify(e))) });
+        assert.deepEqual(salvos.map(e => e.feitas), [4, 8, 10]);
+        lotes.length = 0;
+        const r = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4, estado: salvos[0] });
+        assert.deepEqual(lotes.map(l => [l.ini, l.anterior]), [[5, '2 – Hino B'], [9, '3 – Hino C']]); // não relê 1-4 e sabe o hino em andamento
+        assert.equal(r.texto, cheio.texto);
+        lotes.length = 0;
+        await lerEmLotes(pdfDe(12), 'application/pdf', { validar, porLote: 4, estado: salvos[0] }); // outro arquivo: recomeça
+        assert.equal(lotes[0].ini, 1);
+      });
       await t('lote com falha não derruba a importação; sem crédito, o motor sai da fila', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes-falha' });
         let r = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4 });

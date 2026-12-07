@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.1-alpha — 2026-12-07
+- **Leitura retomada depois de reinício:** a leitura em lotes salva o andamento a cada lote e, se o servidor reiniciar (por exemplo, numa atualização), continua do ponto em que parou em vez de recomeçar da página 1.
+- **Tela tolerante a reinícios:** enquanto o servidor reinicia (respostas 502/503/504 do Nginx ou falta de conexão), o acompanhamento da importação espera e volta sozinho, em vez de mostrar "Erro 502"; erros assim ganham uma mensagem clara.
+
 ## v0.7.0-alpha — 2026-12-07
 - **Seleção múltipla** na lista de músicas ("Selecionar"; Shift+clique para intervalo; "Selecionar todas"): excluir várias de uma vez, adicionar à playlist, pôr em pasta, remover da playlist.
 - **Pastas:** agrupe músicas por pasta (etiqueta); as pastas aparecem na barra lateral e funcionam como playlists automáticas. Menu "…" → "Pastas…" para uma música só.

@@ -396,9 +396,14 @@ export function createLibraryUI(app) {
     return out;
   }
   async function pollServer(job, t0) {
+    let falhas = 0;
     for (;;) {
       let st;
-      try { st = await L.lib.importStatus(job.serverId); } catch (e) { job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return; }
+      try { st = await L.lib.importStatus(job.serverId); falhas = 0; } catch (e) {
+        // servidor reiniciando (atualização) ou rede instável: a leitura continua no servidor; espera até ~5 min
+        if (e.passageiro && ++falhas <= 60) { job.msg = t('serverRestarting'); job.prog = null; renderJobs(); await sleep(5000); continue; }
+        job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return;
+      }
       if (st.status === 'concluida') {
         await refresh();
         return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
