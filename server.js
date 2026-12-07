@@ -245,7 +245,7 @@ const rota = (metodo, padrao, fn) => rotas.push({ metodo, re: new RegExp('^' + p
 
 rota('GET', '/healthz', (req, res) => { db.prepare('SELECT 1').get(); json(res, 200, { ok: true }); });
 rota('GET', '/versao', (req, res) => json(res, 200, { app: 'tocata', versao: PKG.version, ambiente: env('AMBIENTE') || 'local' }));
-rota('GET', '/api/sessao', (req, res, { u }) => json(res, 200, { usuario: publico(u), consentimento_versao: CONSENT_VERSION }));
+rota('GET', '/api/sessao', (req, res, { u }) => json(res, 200, { usuario: publico(u), consentimento_versao: CONSENT_VERSION, contato: EMAIL_RE.test(env('ADMIN_EMAIL') || '') ? env('ADMIN_EMAIL') : null }));
 
 rota('POST', '/api/auth/cadastro', async (req, res, { ip }) => {
   if (!limitar('cad:' + ip, 20, 3600e3)) return erro(res, 429, 'Muitos cadastros deste endereço. Tente mais tarde.');
@@ -337,7 +337,7 @@ rota('POST', '/api/auth/link/usar', async (req, res, { ip }) => {
 rota('GET', '/api/omr/status', (req, res, { u }) => { const m = motoresOMR(); json(res, 200, { ok: !!u && m.length > 0, engines: m, entrar: !u }); });
 rota('POST', '/api/omr', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
-  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (ANTHROPIC_API_KEY).');
+  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (defina a chave de um provedor: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…).');
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
   const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
   if (!/^(application\/pdf|image\/(png|jpeg|webp))$/.test(tipo)) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
@@ -457,7 +457,7 @@ async function processar(id) {
 const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em';
 rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
-  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (ANTHROPIC_API_KEY).');
+  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (defina a chave de um provedor: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…).');
   const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
   if (!EXT[tipo]) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);

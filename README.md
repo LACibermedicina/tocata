@@ -1,4 +1,4 @@
-# Tocata — partitura em PDF vira playlist e estação de prática · v0.3.1-alpha
+# Tocata — partitura em PDF vira playlist e estação de prática · v0.4.0-alpha
 
 **PROJETO_NOME:** Tocata · **SUBDOMINIO:** tocata.m3d.pro · **Homologação:** tocata.m3d.pro/teste/ · **VPS:** 159.223.22.82 · **Repo:** LACibermedicina/tocata
 
@@ -26,7 +26,7 @@ O aluno anexa o PDF (uma música ou uma coletânea inteira), foto, MusicXML ou M
 node --version          # 22.13+
 make front              # compila a interface em public/index.html (baixa three, pdf.js e esbuild só para o build)
 make run                # http://127.0.0.1:3000  (root / dev-root-123456)
-make test               # 14 testes de música + 7 de senha + 45 de API (IA simulada)
+make test               # 14 de música + 7 de senha + 6 de provedores de IA + 45 de API (IA simulada)
 ```
 O servidor não usa dependências npm (Node puro + `node:sqlite`). A pasta `front/` tem as fontes da interface; o Docker compila tudo sozinho.
 
@@ -40,7 +40,7 @@ O código já está em `LACibermedicina/tocata` (branches `main` e `teste`). A V
    Clona o repositório, instala o timer `tocata-atualizar` (a cada 2 min), sobe `/teste/` e `/` com Docker + Nginx. Não mexe no firewall nem nos outros sites.
 2. **DNS na Hostinger:** registro **A** `tocata` → `159.223.22.82` (não cadastre como site/subdomínio da Hostinger). O HTTPS é emitido sozinho na hora em que o DNS apontar para a VPS.
 3. **Atualizações:** push na branch `teste` → GitHub Actions roda os testes → a VPS publica `/teste/` em até ~2 min. Para produção: Actions → **promover** → `PROMOVER` (avança `main`), e a VPS publica `/`. Commits reprovados nos testes não são publicados.
-4. **Leitura de PDF por IA:** `ANTHROPIC_API_KEY=sk-ant-api…` em `/opt/tocata/.env.segredos` e `/opt/tocata-teste/.env.segredos` (vale no próximo deploy; para já: `sudo bash /opt/tocata/deploy/remote-deploy.sh --ambiente producao`).
+4. **Leitura de PDF por IA:** chaves de um ou mais provedores (Gemini, OpenAI, Anthropic, Pollinations…) e `AI_ORDER` em `/opt/tocata/.env.segredos` e `/opt/tocata-teste/.env.segredos` (`chmod 600`, nunca no git; ver DOCUMENTACAO.md 4.1). Valem no próximo deploy; para já: `sudo bash /opt/tocata/deploy/remote-deploy.sh --ambiente producao`.
 
 Acompanhar: `tail -f /var/log/tocata-atualizar.log` · `systemctl list-timers tocata-atualizar.timer`.
 
@@ -57,7 +57,7 @@ O servidor não envia e-mail: convites e redefinições de senha são links de u
 
 Na VPS já rodam Pratica (3101 e 32xx), Gusto (3301/3302) e Somnia (3401/3402). O `setup-vps.sh` recusa porta abaixo de 1000 ou ocupada por outro serviço.
 
-Sem `ANTHROPIC_API_KEY` tudo funciona, menos a leitura de PDF/foto por IA: MusicXML, MIDI e o editor de notas continuam disponíveis.
+Sem nenhuma chave de IA tudo funciona, menos a leitura de PDF/foto por IA: MusicXML, MIDI e o editor de notas continuam disponíveis.
 
 > Nunca coloque senhas ou chaves em conversas, e-mails ou no repositório: use os secrets do GitHub.
 

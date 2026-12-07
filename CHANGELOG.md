@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.0-alpha — 2026-12-06
+- Leitura de partituras com vários provedores de IA, tentados em ordem (`AI_ORDER`) até um responder: Claude (Anthropic), **Gemini** (com modelos reserva em `GEMINI_FALLBACK_MODELS`), **OpenAI**, qualquer API compatível com OpenAI (`openai_alt`), **Pollinations** com chave e a camada gratuita da Pollinations (`AI_POLLINATIONS_ANON=true`). Todos com continuação de respostas longas; a mensagem de erro lista a falha de cada um, sem expor chaves.
+- `ADMIN_EMAIL` aparece como contato na ajuda de "Esqueci a senha".
+- Testes: 6 de provedores de IA contra um servidor simulado (também no CI).
+
 ## v0.3.1-alpha — 2026-12-06
 - No servidor, nada do app aparece antes do login: a tela "Carregando…" fica até o servidor responder e, sem sessão (ou com troca de senha obrigatória pendente), o app fica invisível e fora do alcance do teclado e do leitor de tela; só a tela de login, o link de senha ou a troca obrigatória aparecem.
 - Rodapé com a versão atual.

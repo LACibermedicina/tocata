@@ -86,7 +86,7 @@ export async function initServer(app) {
     sessao = await r.json();
     if (!sessao || !('usuario' in sessao)) return null;
   } catch (e) { return null; }
-  const srv = { user: sessao.usuario, pid: null };
+  const srv = { user: sessao.usuario, pid: null, contato: sessao.contato || null };
   // "trancado": o app fica invisível (e fora do alcance do teclado e do leitor de tela) até login e troca obrigatória
   document.body.classList.add('server', 'trancado');
   injectStyles();
@@ -130,7 +130,7 @@ function showAuth(srv, app) {
       <p id="a-erro" role="alert"></p>
       <button class="primary" id="a-ok">Entrar</button>
       <button type="button" class="auth-link only-entrar" id="a-esqueci" aria-expanded="false">Esqueci a senha</button>
-      <p class="auth-hint" id="a-esqueci-txt" hidden>Por segurança, a senha é redefinida por um link de uso único. Peça ao seu professor ou ao administrador da escola para gerar o link em <b>Conta → Usuários</b>.</p>
+      <p class="auth-hint" id="a-esqueci-txt" hidden>Por segurança, a senha é redefinida por um link de uso único. Peça ao seu professor ou ao administrador da escola para gerar o link em <b>Conta → Usuários</b>.${srv.contato ? ` Contato: <a href="mailto:${esc(srv.contato)}">${esc(srv.contato)}</a>.` : ''}</p>
     </form>`);
   let modo = 'entrar';
   const setModo = m => {

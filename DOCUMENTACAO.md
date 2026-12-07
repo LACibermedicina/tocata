@@ -1,10 +1,10 @@
-# Tocata — documentação técnica (v0.3.1-alpha)
+# Tocata — documentação técnica (v0.4.0-alpha)
 
 ## 1. Estrutura
 ```
 server.js              API, contas, RBAC, LGPD, estáticos (Node 22, sem npm)
 lib/music.mjs          núcleo musical (notação Tocata, várias músicas por arquivo, resumo) — navegador e servidor
-lib/omr.js             leitura de partitura no servidor (Claude com continuação; OMR_URL opcional)
+lib/omr.js             leitura de partitura no servidor: Claude, Gemini, OpenAI, OpenAI compatível, Pollinations (AI_ORDER, com continuação e fallback); OMR_URL opcional
 lib/senha.js           política de senhas, tokens de link (servidor e testes)
 lib/omr-prompt.mjs     instrução de transcrição (várias músicas por arquivo) — fonte única para navegador e servidor
 front/src/*.js         interface (ES modules) → front/build.mjs → public/index.html (um arquivo)
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/omr.test.js 6 (provedores simulados) · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -47,7 +47,7 @@ Durações `w h q e s t`, `.`/`..` pontuadas, `3` quiáltera; pausa `r:q`; acord
 ## 3. Leitura (OMR) e várias músicas por arquivo
 - **Formato:** cada música começa em `@title` e traz `@pages` (páginas do arquivo). `splitPieces(texto)` separa as músicas; `mergePageChunks(páginas)` junta a leitura página a página: linhas antes do primeiro `@title` de uma página continuam a música anterior, partes com o mesmo nome são unidas e títulos iguais em sequência são tratados como continuação. Música sem título recebe o nome do arquivo.
 - **claude.ai (artefato):** cada página (até 40, 1400 px) vai à capacidade `sample`; a instrução da página seguinte diz em que música e com quais partes a anterior terminou (`pageNote`).
-- **Servidor (assíncrono):** `POST /api/importacoes` (corpo bruto PDF/PNG/JPG/WEBP até 20 MB, `X-Arquivo` com o nome) responde 202 e grava o arquivo em `DATA_DIR/uploads/imp-<id>.<ext>`. Uma fila (`OMR_CONCORRENCIA`, padrão 2) manda o PDF inteiro à API Claude (`ANTHROPIC_MODEL`, padrão `claude-sonnet-5-5`, `OMR_MAX_TOKENS` 32000); se a resposta parar por tamanho, pede até 3 continuações a partir da última linha completa. Cada música vira uma linha em `partituras` (com `importacao_id`, `paginas`, `resumo`, `revisar`). `GET /api/importacoes/:id` dá o estado e as músicas criadas; leituras interrompidas por reinício voltam para a fila. `POST /api/omr` (síncrono) continua disponível e devolve também `pecas`.
+- **Servidor (assíncrono):** `POST /api/importacoes` (corpo bruto PDF/PNG/JPG/WEBP até 20 MB, `X-Arquivo` com o nome) responde 202 e grava o arquivo em `DATA_DIR/uploads/imp-<id>.<ext>`. Uma fila (`OMR_CONCORRENCIA`, padrão 2) manda o PDF inteiro ao primeiro provedor de IA disponível (ver 4.1); se a resposta parar por tamanho, pede até 3 continuações a partir da última linha completa; se o provedor falhar, tenta o próximo. Cada música vira uma linha em `partituras` (com `importacao_id`, `paginas`, `resumo`, `revisar`). `GET /api/importacoes/:id` dá o estado e as músicas criadas; leituras interrompidas por reinício voltam para a fila. `POST /api/omr` (síncrono) continua disponível e devolve também `pecas`.
 - **Revisão:** a janela "Revisar transcrição" mostra as páginas do original (cache da sessão ou `GET /api/importacoes/:id/arquivo`, renderizado com pdf.js só no intervalo `@pages`) ao lado do texto, com validação ao vivo.
 
 ### 3.1 Biblioteca e playlists
@@ -64,6 +64,21 @@ Durações `w h q e s t`, `.`/`..` pontuadas, `3` quiáltera; pausa `r:q`; acord
 - **Pontos:** 100 perfeito, 60 bom, multiplicador 1 + ⌊combo/10⌋ até ×4. Estrelas: ≥ 60 %, ≥ 80 %, ≥ 95 % de precisão ((perfeitos + 0,6·bons) / avaliadas). XP = pontos / 10.
 - **Latência:** ajuste em Ajustes (padrão 120 ms) descontado dos ataques do microfone.
 - **Modo Espera:** o relógio para em cada nota até o acerto; acerto na 2ª tentativa vale "bom".
+
+
+## 4.1 Provedores de IA (leitura de partituras)
+Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pollinations,pollinations_free`); entram só os configurados, e `OMR_URL` (Audiveris) vem sempre antes. Se um falha (chave, cota, sobrecarga, tempo), o próximo é tentado; a mensagem final lista o erro de cada um (sem as chaves). O motor usado fica na auditoria (`omr`, `importacao_concluida`).
+
+| Nome em AI_ORDER | Variáveis | PDF | Observações |
+|---|---|---|---|
+| `anthropic` | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (`claude-sonnet-5-5`), `ANTHROPIC_BASE_URL` | sim | até 64 mil tokens por resposta |
+| `gemini` | `GEMINI_API_KEY` (AIza… ou AQ.…, no cabeçalho `x-goog-api-key`), `GEMINI_MODEL` (`gemini-flash-latest`), `GEMINI_FALLBACK_MODELS` (lista), `GEMINI_BASE_URL` | sim (inline, até 20 MB) | modelo reserva quando o principal dá erro; chave recusada (401/403) pula direto para o próximo provedor |
+| `openai` | `OPENAI_API_KEY`, `OPENAI_MODEL` (`gpt-4o-mini`), `OPENAI_BASE_URL`, `OPENAI_MAX_TOKENS` (16000) | sim (`file`) | |
+| `openai_alt` | `OPENAI_ALT_API_KEY`, `OPENAI_ALT_BASE_URL`, `OPENAI_ALT_MODEL`, `OPENAI_ALT_MAX_TOKENS` | depende | qualquer API compatível com OpenAI (OpenRouter, Groq, DeepSeek, Azure…) |
+| `pollinations` | `POLLINATIONS_API_KEY` (sk_…), `POLLINATIONS_MODEL` (`openai`), `POLLINATIONS_BASE_URL` (`https://gen.pollinations.ai/v1`) | depende do modelo | imagens funcionam; PDF depende do modelo por trás |
+| `pollinations_free` | `AI_POLLINATIONS_ANON=true`, `POLLINATIONS_FREE_MODEL` | depende | sem chave, limitada por IP: último recurso |
+
+Comuns: `OMR_MAX_TOKENS` (teto por resposta, 32000), `OMR_TIMEOUT_MS` (300000), `AI_PER_HOUR` (leituras por usuário por hora). `ADMIN_EMAIL`, se definido, aparece como contato no "Esqueci a senha".
 
 ## 5. Instrumentos e dedilhados
 | Instrumento | Extensão (altura real) | Transposição | Tabela |

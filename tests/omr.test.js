@@ -1,0 +1,100 @@
+// Tocata — testes dos provedores de leitura por IA (lib/omr.js) contra um servidor simulado
+'use strict';
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const PORTA = +(process.env.MOCK_OMR_PORT || 3995), B = `http://127.0.0.1:${PORTA}`;
+const reqs = [];
+const NOTAS = '@title Escala\n@meter 4/4\nC4 D4 E4 F4 | G4 A4 B4 C5';
+const srv = http.createServer((rq, rs) => {
+  let b = ''; rq.on('data', c => (b += c)); rq.on('end', () => {
+    const j = b ? JSON.parse(b) : {}; reqs.push({ url: rq.url, h: rq.headers, j });
+    const env = (s, o) => { rs.writeHead(s, { 'content-type': 'application/json' }); rs.end(JSON.stringify(o)); };
+    // Gemini: modelo "sobrecarregado" dá 503; "ruim" dá 401; "longo" corta na 1ª rodada
+    let m = rq.url.match(/^\/gemini\/models\/([^:]+):generateContent$/);
+    if (m) {
+      if (rq.headers['x-goog-api-key'] !== 'AQ.chave-gemini') return env(401, { error: { message: 'API key not valid' } });
+      if (m[1] === 'sobrecarregado') return env(503, { error: { message: 'The model is overloaded' } });
+      const continua = j.contents.length > 1;
+      if (m[1] === 'longo' && !continua) return env(200, { candidates: [{ content: { parts: [{ text: 'pensando', thought: true }, { text: '@title Escala\n@meter 4/4\nC4 D4 E4 F4 |\nlinha pela met' }] }, finishReason: 'MAX_TOKENS' }] });
+      if (m[1] === 'longo') return env(200, { candidates: [{ content: { parts: [{ text: 'G4 A4 B4 C5' }] }, finishReason: 'STOP' }] });
+      return env(200, { candidates: [{ content: { parts: [{ text: '```\n' + NOTAS + '\n```' }] }, finishReason: 'STOP' }] });
+    }
+    // compatíveis com OpenAI: /openai (exige chave), /polli (com ou sem chave), /quebrado (sempre 500)
+    m = rq.url.match(/^\/(openai|polli|quebrado)\/chat\/completions$/);
+    if (m) {
+      if (m[1] === 'quebrado') return env(500, { error: { message: 'falha interna' } });
+      if (m[1] === 'openai' && rq.headers.authorization !== 'Bearer sk-openai') return env(401, { error: { message: 'Incorrect API key' } });
+      return env(200, { choices: [{ message: { content: NOTAS }, finish_reason: 'stop' }] });
+    }
+    env(404, {});
+  });
+});
+let n = 0;
+const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
+const LIMPAR = ['OMR_URL', 'AI_ORDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODELS', 'GEMINI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL',
+  'OPENAI_ALT_API_KEY', 'OPENAI_ALT_BASE_URL', 'POLLINATIONS_API_KEY', 'POLLINATIONS_BASE_URL', 'POLLINATIONS_MODEL', 'AI_POLLINATIONS_ANON'];
+const config = o => { for (const k of LIMPAR) delete process.env[k]; Object.assign(process.env, o); };
+const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
+
+(async () => {
+  await new Promise(ok => srv.listen(PORTA, '127.0.0.1', ok));
+  const { lerPartitura, motoresOMR } = require('../lib/omr.js');
+  try {
+    await t('ordem de AI_ORDER, apelidos e só provedores configurados', async () => {
+      config({ AI_ORDER: 'gemini, openai, anthropic, openai_alt, pollinations, pollinations_free', GEMINI_API_KEY: 'x', OPENAI_API_KEY: 'x', POLLINATIONS_API_KEY: 'x', AI_POLLINATIONS_ANON: 'true' });
+      assert.deepEqual(motoresOMR(), ['gemini', 'openai', 'pollinations', 'pollinations_free']);
+      config({ ANTHROPIC_API_KEY: 'x', GEMINI_API_KEY: 'x', OMR_URL: 'http://x' });
+      assert.deepEqual(motoresOMR(), ['audiveris', 'claude', 'gemini']); // ordem padrão; Audiveris sempre primeiro
+      config({ AI_POLLINATIONS_ANON: 'false' });
+      assert.deepEqual(motoresOMR(), []);
+      await assert.rejects(lerPartitura(PDF, 'application/pdf'), /nenhum motor/);
+    });
+    await t('Gemini: PDF inline, chave no cabeçalho, modelo reserva quando o principal falha', async () => {
+      config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'sobrecarregado', GEMINI_FALLBACK_MODELS: 'gemini-2.5-flash' });
+      reqs.length = 0;
+      const r = await lerPartitura(PDF, 'application/pdf');
+      assert.equal(r.texto, NOTAS); assert.equal(r.motor, 'gemini:gemini-2.5-flash'); assert.equal(r.formato, 'tocata');
+      assert.deepEqual(reqs.map(x => x.url), ['/gemini/models/sobrecarregado:generateContent', '/gemini/models/gemini-2.5-flash:generateContent']);
+      const parte = reqs[1].j.contents[0].parts[0].inline_data;
+      assert.equal(parte.mime_type, 'application/pdf'); assert.equal(Buffer.from(parte.data, 'base64').toString(), '%PDF-1.4 partitura');
+      assert.ok(!reqs[1].url.includes('key='), 'a chave não vai na URL');
+    });
+    await t('Gemini: resposta cortada pede continuação e ignora "pensamentos"', async () => {
+      config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'longo' });
+      reqs.length = 0;
+      const r = await lerPartitura(PNG, 'image/png');
+      assert.equal(r.texto, '@title Escala\n@meter 4/4\nC4 D4 E4 F4 |\nG4 A4 B4 C5'); assert.equal(r.truncado, false);
+      assert.equal(reqs.length, 2); assert.equal(reqs[1].j.contents[1].role, 'model'); assert.ok(!reqs[1].j.contents[1].parts[0].text.includes('pensando'));
+    });
+    await t('Gemini: chave recusada não tenta os modelos reserva; cai para o próximo provedor (OpenAI com PDF como arquivo)', async () => {
+      config({ AI_ORDER: 'gemini,openai', GEMINI_API_KEY: 'AQ.errada', GEMINI_BASE_URL: B + '/gemini', GEMINI_FALLBACK_MODELS: 'a,b', OPENAI_API_KEY: 'sk-openai', OPENAI_BASE_URL: B + '/openai' });
+      reqs.length = 0;
+      const r = await lerPartitura(PDF, 'application/pdf');
+      assert.equal(r.motor, 'openai'); assert.equal(r.texto, NOTAS);
+      assert.equal(reqs.filter(x => x.url.startsWith('/gemini')).length, 1);
+      const o = reqs.at(-1).j;
+      assert.equal(o.model, 'gpt-4o-mini'); assert.equal(o.messages[0].content[0].type, 'file');
+      assert.match(o.messages[0].content[0].file.file_data, /^data:application\/pdf;base64,/);
+    });
+    await t('Pollinations com chave (Bearer) e camada gratuita sem chave; imagem como image_url', async () => {
+      config({ AI_ORDER: 'openai_alt,pollinations,pollinations_free', OPENAI_ALT_API_KEY: 'k', OPENAI_ALT_BASE_URL: B + '/quebrado', POLLINATIONS_API_KEY: 'sk_polli', POLLINATIONS_BASE_URL: B + '/polli', AI_POLLINATIONS_ANON: 'true' });
+      reqs.length = 0;
+      const r = await lerPartitura(PNG, 'image/png');
+      assert.equal(r.motor, 'pollinations');
+      const p = reqs.at(-1);
+      assert.equal(p.h.authorization, 'Bearer sk_polli'); assert.equal(p.j.model, 'openai');
+      assert.match(p.j.messages[0].content[0].image_url.url, /^data:image\/png;base64,/);
+      config({ AI_ORDER: 'pollinations_free', POLLINATIONS_BASE_URL: B + '/polli', AI_POLLINATIONS_ANON: 'true' });
+      reqs.length = 0;
+      assert.equal((await lerPartitura(PNG, 'image/png')).motor, 'pollinations_free');
+      assert.equal(reqs[0].h.authorization, undefined);
+    });
+    await t('todos falham: mensagem lista cada motor, sem vazar chaves', async () => {
+      config({ AI_ORDER: 'gemini,openai_alt', GEMINI_API_KEY: 'AQ.segredo-xyz', GEMINI_BASE_URL: B + '/gemini', OPENAI_ALT_API_KEY: 'sk-segredo-abc', OPENAI_ALT_BASE_URL: B + '/quebrado' });
+      const e = await lerPartitura(PDF, 'application/pdf').catch(x => x);
+      assert.match(e.message, /todos os motores falharam \(gemini: API key not valid \| openai_alt: falha interna\)/);
+      assert.ok(!e.message.includes('segredo'));
+    });
+  } finally { srv.close(); }
+  console.log(`\n${n} testes de leitura por IA ok`);
+})().catch(e => { console.error(e); process.exit(1); });

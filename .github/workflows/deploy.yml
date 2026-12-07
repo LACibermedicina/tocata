@@ -47,6 +47,8 @@ jobs:
         run: node tests/music.test.mjs
       - name: Testes da política de senhas
         run: node tests/senha.test.js
+      - name: Testes dos provedores de IA
+        run: node tests/omr.test.js
       - name: Testes de API
         run: |
           DATA_DIR=$RUNNER_TEMP/td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js > $RUNNER_TEMP/srv.log 2>&1 &
