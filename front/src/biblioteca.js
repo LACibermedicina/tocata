@@ -1,6 +1,6 @@
 // Tocata — Biblioteca: anexar partituras (transcrição automática; um PDF pode virar várias músicas), lista de músicas
 // em estilo playlist (Deezer/SoundCloud), playlists do usuário, revisão da transcrição e o player fixo.
-import { parseTocata, splitPieces, toTocata, detectarFormacao, adaptar, parteDaMelodia, midiName, CLEF_SYMBOL } from './music.js';
+import { parseTocata, splitPieces, toTocata, detectarFormacao, adaptar, parteDaMelodia, midiName, CLEF_SYMBOL, fundir } from './music.js';
 import { INSTRUMENTS, INSTRUMENT_ORDER } from './instruments.js';
 import { parseMusicXML, parseMXL, parseMIDI } from './importers.js';
 import { pdfToImages, imageFileToPage, detectOMR, transcribePages } from './omr.js';
@@ -18,12 +18,13 @@ const ICON = {
   pause: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>',
   more: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>',
   ok: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" fill="var(--good)"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor"/></svg>',
   err: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 1 21h22zm1 15h-2v-2h2zm0-4h-2V9h2z" fill="var(--bad)"/></svg>'
 };
 const FIXED = ['all', 'class', 'demos'];
 
 export function createLibraryUI(app) {
-  const L = { lib: null, songs: new Map(), texts: new Map(), playlists: [], view: 'all', q: '', jobs: new Map(), pages: new Map(), queue: [], qi: -1, shuffle: false, repeat: 'off', provider: undefined, currentId: null, seeking: false, seq: 0 };
+  const L = { lib: null, songs: new Map(), texts: new Map(), playlists: [], view: 'all', q: '', jobs: new Map(), pages: new Map(), queue: [], qi: -1, shuffle: false, repeat: 'off', provider: undefined, currentId: null, seeking: false, seq: 0, selecting: false, sel: new Set(), lastSel: null };
 
   // ---------- dados ----------
   const byKind = k => [...L.songs.values()].filter(s => s.kind === k);
@@ -33,12 +34,15 @@ export function createLibraryUI(app) {
     if (view === 'all') arr = byKind('mine');
     else if (view === 'class') arr = byKind('class');
     else if (view === 'demos') arr = byKind('demo');
+    else if (view.startsWith('tag:')) { const tg = view.slice(4); arr = byKind('mine').filter(s => s.tags?.includes(tg)); }
     else arr = (userPl(view)?.items || []).map(id => L.songs.get(id)).filter(Boolean);
     const nq = norm(q).trim();
     return nq ? arr.filter(s => norm(`${s.title} ${s.composer} ${s.origin}`).includes(nq)) : arr;
   }
-  const viewName = v => v === 'all' ? t('myMusic') : v === 'class' ? t('classMusic') : v === 'demos' ? t('exPlaylist') : (userPl(v)?.name || '');
-  const validView = v => (v === 'class' ? byKind('class').length > 0 : FIXED.includes(v)) || !!userPl(v);
+  // pastas = etiquetas das próprias músicas (uma música pode estar em várias)
+  const allTags = () => { const m = new Map(); for (const s of byKind('mine')) for (const g of s.tags || []) m.set(g, (m.get(g) || 0) + 1); return [...m].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })); };
+  const viewName = v => v === 'all' ? t('myMusic') : v === 'class' ? t('classMusic') : v === 'demos' ? t('exPlaylist') : v.startsWith('tag:') ? v.slice(4) : (userPl(v)?.name || '');
+  const validView = v => (v === 'class' ? byKind('class').length > 0 : FIXED.includes(v)) || !!userPl(v) || (v.startsWith('tag:') && allTags().some(([g]) => g === v.slice(4)));
   async function getText(id) {
     const s = L.songs.get(id);
     if (s?.text) return s.text;
@@ -60,13 +64,13 @@ export function createLibraryUI(app) {
     $('#pl-list').innerHTML = entries.map(([id, songs]) => {
       const mz = mosaic(songs);
       return `<li><button data-view="${esc(id)}" aria-current="${id === L.view}"><span class="pl-ico${mz.one ? ' one' : ''}" aria-hidden="true">${mz.html}</span><span><b>${esc(viewName(id))}</b><small>${esc(t('nSongs', { n: songs.length }))}</small></span></button></li>`;
-    }).join('');
+    }).join('') + (allTags().length ? `<li class="pl-sec" role="presentation">${esc(t('folders'))}</li>` + allTags().map(([g, n]) => `<li><button data-view="${esc('tag:' + g)}" aria-current="${'tag:' + g === L.view}"><span class="pl-ico fold" aria-hidden="true">${ICON.folder}</span><span><b>${esc(g)}</b><small>${esc(t('nSongs', { n }))}</small></span></button></li>`).join('') : '');
   }
   function renderHead() {
     const all = viewSongs(L.view, '');
     const mz = mosaic(all);
     const cv = $('#pl-cover'); cv.className = 'pl-cover' + (mz.one ? ' one' : ''); cv.innerHTML = mz.html;
-    $('#pl-kind').textContent = FIXED.includes(L.view) ? t('kindLibrary') : t('kindPlaylist');
+    $('#pl-kind').textContent = FIXED.includes(L.view) ? t('kindLibrary') : L.view.startsWith('tag:') ? t('kindFolder') : t('kindPlaylist');
     $('#pl-name').textContent = viewName(L.view);
     const secs = all.reduce((a, s) => a + (s.summary?.secs || 0), 0);
     $('#pl-meta').textContent = !all.length ? t('nSongs', { n: 0 }) : `${t('nSongs', { n: all.length })} · ${secs >= 3600 ? Math.floor(secs / 3600) + ' h ' + Math.round((secs % 3600) / 60) + ' min' : Math.max(1, Math.round(secs / 60)) + ' min'}`;
@@ -78,6 +82,7 @@ export function createLibraryUI(app) {
     const c = [];
     if (s.review > 0) c.push(`<span class="chip warn">${esc(t('needsReview'))}</span>`);
     if (s.summary?.formacao) c.push(`<span class="chip" title="${esc(t('writtenFor', { f: s.summary.formacao }))}">${esc(s.summary.formacao)}${s.summary.claves?.length ? ' ' + s.summary.claves.map(c => CLEF_SYMBOL[c] || '').join('') : ''}</span>`);
+    for (const g of s.tags || []) c.push(`<span class="chip tag">${esc(g)}</span>`);
     if (s.kind === 'demo') c.push(`<span class="chip">${esc(t('demoChip'))}</span>`);
     if (s.kind === 'class' && s.classe) c.push(`<span class="chip">${esc(s.classe)}</span>`);
     if (s.origin) c.push(`<span class="chip">${esc(s.origin)}${s.pages ? ' · ' + esc(t('pageShort', { p: s.pages })) : ''}</span>`);
@@ -87,8 +92,9 @@ export function createLibraryUI(app) {
     const list = viewSongs();
     const el = $('#tracks');
     el.setAttribute('aria-label', viewName(L.view));
-    el.innerHTML = list.map((s, i) => `<li class="trk${fresh.includes(s.id) ? ' fresh' : ''}" data-id="${esc(s.id)}" aria-current="${s.id === L.currentId}">
-      <span class="t-num"><span class="n">${i + 1}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><button class="t-play" aria-label="${esc(t('playX', { t: s.title }))}">${ICON.play}</button></span>
+    el.classList.toggle('selecting', L.selecting);
+    el.innerHTML = list.map((s, i) => `<li class="trk${fresh.includes(s.id) ? ' fresh' : ''}${L.sel.has(s.id) ? ' marcada' : ''}" data-id="${esc(s.id)}" aria-current="${s.id === L.currentId}">
+      <span class="t-num"><input type="checkbox" class="t-chk" ${L.sel.has(s.id) ? 'checked' : ''} aria-label="${esc(t('selectX', { t: s.title }))}"${L.selecting ? '' : ' tabindex="-1"'}><span class="n">${i + 1}</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><button class="t-play" aria-label="${esc(t('playX', { t: s.title }))}">${ICON.play}</button></span>
       ${coverSVG(s)}
       <span class="t-main"><button class="t-title">${esc(s.title)}</button><span class="t-sub">${chipsOf(s)}${esc(s.composer || '')}</span></span>
       <button class="wave" tabindex="-1" aria-label="${esc(t('seekX', { t: s.title }))}"><span class="w0">${waveSVG(s.summary?.contour)}</span><span class="w1">${waveSVG(s.summary?.contour)}</span></button>
@@ -98,7 +104,125 @@ export function createLibraryUI(app) {
     empty.hidden = list.length > 0;
     empty.textContent = L.q ? t('emptySearch') : L.view === 'all' ? t('emptyMine') : t('emptyPl');
     $('.thead').hidden = !list.length;
+    renderSel();
     tick(true);
+  }
+  // ---------- seleção múltipla ----------
+  function renderSel() {
+    const bar = $('#selbar'); if (!bar) return;
+    $('#pl-select').textContent = L.selecting ? t('selectDone') : t('select');
+    $('#pl-select').setAttribute('aria-pressed', String(L.selecting));
+    bar.hidden = !L.selecting;
+    if (!L.selecting) return;
+    const ids = [...L.sel], mine = ids.filter(id => L.songs.get(id)?.kind === 'mine'), vis = viewSongs();
+    const pl = userPl(L.view), n = ids.length, dis = c => c ? '' : ' disabled';
+    bar.innerHTML = `<b role="status">${esc(t('nSelected', { n }))}</b>
+      <button class="ghost sm" data-s="all"${dis(vis.length && vis.some(x => !L.sel.has(x.id)))}>${esc(t('selectAll', { n: vis.length }))}</button>
+      <button class="ghost sm" data-s="none"${dis(n)}>${esc(t('selectNone'))}</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button class="ghost sm" data-s="pl" aria-haspopup="menu"${dis(n)}>${esc(t('addToPl'))}</button>
+      ${L.lib?.bulk ? `<button class="ghost sm" data-s="tag"${dis(mine.length)}>${esc(t('selTag'))}</button>` : ''}
+      <button class="ghost sm" data-s="merge"${dis(n >= 2)}>${esc(t('selMerge'))}</button>
+      ${pl ? `<button class="ghost sm" data-s="rmpl"${dis(n)}>${esc(t('removeFromPl'))}</button>` : ''}
+      ${L.lib?.bulk ? `<button class="ghost sm danger" data-s="del"${dis(mine.length)}>${esc(t('selDel', { n: mine.length }))}</button>` : ''}`;
+  }
+  function setSelecting(on) { L.selecting = on; if (!on) { L.sel.clear(); L.lastSel = null; } renderTracks(); }
+  function toggleSel(id, range) {
+    const vis = viewSongs().map(s => s.id);
+    if (range && L.lastSel && vis.includes(L.lastSel)) {
+      const [a, b] = [vis.indexOf(L.lastSel), vis.indexOf(id)].sort((x, y) => x - y);
+      vis.slice(a, b + 1).forEach(x => L.sel.add(x));
+    } else if (L.sel.has(id)) L.sel.delete(id); else L.sel.add(id);
+    L.lastSel = id;
+    document.querySelectorAll('.trk').forEach(li => { const on = L.sel.has(li.dataset.id); li.classList.toggle('marcada', on); li.querySelector('.t-chk').checked = on; });
+    renderSel();
+  }
+  async function selAction(acao, btn) {
+    const ids = [...L.sel], mine = ids.filter(id => L.songs.get(id)?.kind === 'mine');
+    if (acao === 'all') { viewSongs().forEach(x => L.sel.add(x.id)); return renderTracks(); }
+    if (acao === 'none') { L.sel.clear(); return renderTracks(); }
+    if (acao === 'pl') return openMenu(btn, [{ head: t('addToPl') }, ...L.playlists.map(p => ({ label: p.name, action: async () => { await L.lib.savePlaylist(p.id, { items: [...p.items, ...ids] }); await refresh(); toast(t('addedTo', { t: p.name })); } })), ...(L.playlists.length ? ['-'] : []), { label: t('newPlaylist') + '…', action: () => newPlaylist(ids) }]);
+    if (acao === 'rmpl') { const pl = userPl(L.view); await L.lib.savePlaylist(pl.id, { items: pl.items.filter(x => !L.sel.has(x)) }); L.sel.clear(); return refresh(); }
+    if (acao === 'tag') return tagDialog(mine);
+    if (acao === 'merge') return mergeDialog(ids);
+    if (acao === 'del') {
+      if (!await confirmBox(t('confirmBulkDelete', { n: mine.length }), t('del'))) return;
+      const r = await L.lib.bulk('excluir', mine);
+      L.queue = L.queue.filter(x => !mine.includes(x));
+      if (mine.includes(L.currentId)) { app.stop(); L.currentId = null; }
+      L.sel.clear(); await refresh(); toast(t('bulkDeleted', { n: r.afetadas }));
+    }
+  }
+  // pastas: pôr as músicas numa pasta (nova ou existente) ou tirá-las de uma
+  function tagDialog(ids) {
+    const songs = ids.map(id => L.songs.get(id)).filter(s => s?.kind === 'mine');
+    if (!songs.length) return;
+    const tem = [...new Set(songs.flatMap(s => s.tags || []))].sort();
+    const m = modal(`<h2>${esc(t('tagsTitle', { n: songs.length }))}</h2>
+      <form class="tagf"><label>${esc(t('tagName'))}<input name="g" class="inp" maxlength="40" list="tag-sug" required autocomplete="off" autofocus></label>
+      <datalist id="tag-sug">${allTags().map(([g]) => `<option value="${esc(g)}">`).join('')}</datalist>
+      ${allTags().length ? `<div class="row tag-sug">${allTags().slice(0, 12).map(([g]) => `<button type="button" class="ghost sm" data-g="${esc(g)}">${esc(g)}</button>`).join('')}</div>` : ''}
+      <div class="acts"><button type="button" class="ghost" data-x="0">${esc(t('cancel'))}</button><button class="primary">${esc(t('tagAdd'))}</button></div></form>
+      ${tem.length ? `<h3>${esc(t('tagsOf'))}</h3><ul class="tag-cur">${tem.map(g => `<li><span class="chip tag">${esc(g)}</span><button type="button" class="ghost sm" data-rm="${esc(g)}">${esc(t('tagRemove'))}</button></li>`).join('')}</ul>` : ''}`);
+    const fm = m.box.querySelector('form');
+    const feito = async (acao, g) => { await L.lib.bulk(acao, songs.map(s => s.id), [g]); m.close(); await refresh(); toast(acao === 'etiquetar' ? t('tagDone', { n: songs.length, g }) : t('tagRemoved', { n: songs.length, g })); };
+    fm.addEventListener('submit', e => { e.preventDefault(); const g = fm.g.value.trim(); if (g) feito('etiquetar', g); });
+    m.box.addEventListener('click', e => {
+      const b = e.target.closest('[data-g],[data-rm],[data-x]'); if (!b) return;
+      if (b.dataset.x) return m.close();
+      if (b.dataset.g) { fm.g.value = b.dataset.g; fm.g.focus(); return; }
+      feito('desetiquetar', b.dataset.rm);
+    });
+  }
+  // fusão em modo concerto: as músicas escolhidas viram as partes de uma partitura só
+  async function mergeDialog(ids) {
+    const lang = getLang(), nomeInst = k => INSTRUMENTS[k].name[lang] || INSTRUMENTS[k].name.pt;
+    const itens = [];
+    for (const id of ids) {
+      const s = L.songs.get(id); if (!s) continue;
+      const sc = parseTocata(await getText(id)).score; sc.title = s.title;
+      if (!sc.parts.some(p => p.notes.length)) continue;
+      const f = detectarFormacao(sc);
+      itens.push({ id, s, sc, f, inst: INSTRUMENTS[sc.instrument] ? sc.instrument : (f.sugerido || '') });
+    }
+    if (itens.length < 2) return toast(t('mergeNeedTwo'));
+    const m = modal(`<h2>${esc(t('mergeTitle'))}</h2><p class="muted">${esc(t('mergeHint'))}</p>
+      <form class="merge"><label>${esc(t('mergeName'))}<input name="titulo" class="inp" maxlength="160" required></label>
+      <ol class="merge-list"></ol><p class="muted" role="status" data-av></p>
+      <div class="acts"><button type="button" class="ghost" data-x="0">${esc(t('cancel'))}</button><button class="primary">${esc(t('mergeCreate'))}</button></div></form>`, { wide: true });
+    const fm = m.box.querySelector('form');
+    fm.titulo.value = `${itens[0].s.title.replace(/\s*\([^)]*\)\s*$/, '')} (${t('concert')})`;
+    let res = null;
+    const calc = () => {
+      try { res = fundir(itens.map(x => ({ score: x.sc, instrumento: x.inst || null, rotulo: x.inst ? nomeInst(x.inst).split(' / ')[0] : (x.sc.instrumentation || x.s.title) })), { titulo: fm.titulo.value.trim() }); }
+      catch (e) { res = null; m.box.querySelector('[data-av]').textContent = e.message; return; }
+      const av = res.avisos.map(a => t('mergeWarn_' + a.tipo, { t: a.titulo }));
+      m.box.querySelector('[data-av]').textContent = [t('mergeParts', { n: res.score.parts.length, m: res.score.measures }), ...av].join(' · ');
+    };
+    const draw = () => {
+      m.box.querySelector('.merge-list').innerHTML = itens.map((x, i) => `<li><div><b>${esc(x.s.title)}</b><small class="muted">${esc(x.f.texto)} ${x.f.pautas.map(p => CLEF_SYMBOL[p.clave]).join('')}</small></div>
+        <label class="sr-only" for="mi${i}">${esc(t('mergeInst', { t: x.s.title }))}</label>
+        <select id="mi${i}" class="inp" data-i="${i}"><option value="">${esc(t('mergeNoInst'))}</option>${INSTRUMENT_ORDER.map(k => `<option value="${k}"${k === x.inst ? ' selected' : ''}>${esc(nomeInst(k))}</option>`).join('')}</select>
+        <span class="row"><button type="button" class="ic-sm" data-up="${i}" aria-label="${esc(t('moveUp'))}"${i ? '' : ' disabled'}>↑</button><button type="button" class="ic-sm" data-dn="${i}" aria-label="${esc(t('moveDown'))}"${i < itens.length - 1 ? '' : ' disabled'}>↓</button><button type="button" class="ic-sm" data-rm="${i}" aria-label="${esc(t('mergeRemove', { t: x.s.title }))}"${itens.length > 2 ? '' : ' disabled'}>✕</button></span></li>`).join('');
+      calc();
+    };
+    draw();
+    fm.addEventListener('change', e => { const i = e.target.dataset.i; if (i != null) { itens[+i].inst = e.target.value; calc(); } });
+    fm.titulo.addEventListener('input', calc);
+    m.box.addEventListener('click', e => {
+      const b = e.target.closest('[data-up],[data-dn],[data-rm],[data-x]'); if (!b) return;
+      if (b.dataset.x) return m.close();
+      const i = +(b.dataset.up ?? b.dataset.dn ?? b.dataset.rm);
+      if (b.dataset.rm != null) itens.splice(i, 1);
+      else { const j = b.dataset.up != null ? i - 1 : i + 1; [itens[i], itens[j]] = [itens[j], itens[i]]; }
+      draw(); m.box.querySelector(`[data-${b.dataset.up != null ? 'up' : b.dataset.dn != null ? 'dn' : 'x'}="${b.dataset.up != null ? i - 1 : i + 1}"]`)?.focus();
+    });
+    fm.addEventListener('submit', async e => {
+      e.preventDefault(); calc(); if (!res) return;
+      const novo = await L.lib.add({ title: res.score.title, composer: res.score.composer || '', text: toTocata(res.score), origin: t('concert') });
+      m.close(); setSelecting(false); await refresh();
+      toast(t('mergeCreated', { t: novo.title }), { label: t('practiceThis'), fn: () => practiceSong(novo.id) });
+    });
   }
   function renderJobs() {
     $('#jobs').innerHTML = [...L.jobs.values()].map(j => {
@@ -475,6 +599,7 @@ export function createLibraryUI(app) {
         { label: t('removeFromPl'), action: async () => { await L.lib.savePlaylist(pl.id, { items: pl.items.filter(x => x !== id) }); await refresh(); } });
     }
     items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('adaptTo'), action: () => adaptSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
+    if (s.kind === 'mine' && L.lib.bulk) items.push({ label: t('selTag'), action: () => tagDialog([id]) });
     if (s.kind === 'mine') items.push('-', { label: t('deleteSong'), danger: true, action: () => deleteSong(id) });
     // músicas vindas de um PDF lido no servidor: reler o arquivo inteiro ou apagar todas de uma vez
     if (s.kind === 'mine' && /^\d+$/.test(String(s.importId || '')) && L.lib.rereadImport) {
@@ -595,22 +720,27 @@ export function createLibraryUI(app) {
 
   // ---------- eventos ----------
   function bind() {
-    $('#pl-list').addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (!b) return; L.view = b.dataset.view; L.q = ''; $('#q').value = ''; renderSide(); renderHead(); renderTracks(); $('#pl-name').focus?.(); });
+    $('#pl-list').addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (!b) return; L.view = b.dataset.view; L.q = ''; $('#q').value = ''; L.sel.clear(); L.lastSel = null; renderSide(); renderHead(); renderTracks(); $('#pl-name').focus?.(); });
     $('#btn-newpl').addEventListener('click', () => newPlaylist());
     $('#pl-more').addEventListener('click', e => plMenu(e.currentTarget));
     $('#pl-play').addEventListener('click', () => { const f = viewSongs()[0]; if (f) { L.shuffle = false; syncShuffle(); playSong(f.id); } });
     $('#pl-shuffle').addEventListener('click', () => { const l = viewSongs(); if (!l.length) return; L.shuffle = true; syncShuffle(); playSong(l[Math.floor(Math.random() * l.length)].id); });
     let deb; $('#q').addEventListener('input', e => { clearTimeout(deb); deb = setTimeout(() => { L.q = e.target.value; renderTracks(); }, 150); });
+    $('#pl-select').addEventListener('click', () => setSelecting(!L.selecting));
+    $('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b && !b.disabled) selAction(b.dataset.s, b).catch(ex => toast(ex.message)); });
     $('#tracks').addEventListener('click', e => {
       const li = e.target.closest('.trk'); if (!li) return;
       const id = li.dataset.id;
+      // no modo de seleção, clicar na linha (fora dos botões) marca; Shift marca o intervalo
+      if (L.selecting && !e.target.closest('.t-more, .t-prac')) { if (e.target.closest('.t-chk')) e.preventDefault(); return toggleSel(id, e.shiftKey); }
       if (e.target.closest('.t-play, .t-title')) return togglePlaySong(id);
       if (e.target.closest('.t-prac')) return practiceSong(id);
       const more = e.target.closest('.t-more'); if (more) return songMenu(more, id);
       const w = e.target.closest('.wave');
       if (w) { const r = w.getBoundingClientRect(), f = Math.max(0, Math.min(0.99, (e.clientX - r.left) / r.width)); if (id === L.currentId && app.mode() === 'listen') app.seek(f); else playSong(id, { from: f }); }
     });
-    $('#tracks').addEventListener('dblclick', e => { const li = e.target.closest('.trk'); if (li && !e.target.closest('button')) playSong(li.dataset.id); });
+    $('#tracks').addEventListener('dblclick', e => { const li = e.target.closest('.trk'); if (li && !L.selecting && !e.target.closest('button')) playSong(li.dataset.id); });
+    $('#tracks').addEventListener('keydown', e => { const c = e.target.closest('.t-chk'); if (c && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); toggleSel(c.closest('.trk').dataset.id, e.shiftKey); } });
     // anexar: botões, campo de arquivo e arrastar para qualquer lugar da Biblioteca
     const pick = () => $('#file').click();
     $('#btn-add').addEventListener('click', pick); $('#btn-add2').addEventListener('click', pick);

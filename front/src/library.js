@@ -70,7 +70,24 @@ export class LocalLibrary {
     LS.set('lib.playlists', all); return p;
   }
   async deletePlaylist(id) { LS.set('lib.playlists', this._pls().filter(p => p.id !== id)); }
+  // ações em lote: excluir | etiquetar | desetiquetar (pastas)
+  async bulk(acao, ids, etiquetas = []) {
+    const set = new Set(ids), et = limpaEt(etiquetas);
+    if (acao === 'excluir') {
+      const n = this._songs().filter(s => set.has(s.id)).length;
+      LS.set('lib.songs', this._songs().filter(s => !set.has(s.id)));
+      LS.set('lib.playlists', this._pls().map(p => ({ ...p, items: p.items.filter(i => !set.has(i)) })));
+      return { afetadas: n };
+    }
+    const all = this._songs(); let n = 0;
+    for (const s of all) if (set.has(s.id)) {
+      n++; const at = s.tags || [];
+      s.tags = acao === 'etiquetar' ? limpaEt([...at, ...et]) : at.filter(x => !et.some(e => e.toLowerCase() === x.toLowerCase()));
+    }
+    LS.set('lib.songs', all); return { afetadas: n };
+  }
 }
+const limpaEt = a => [...new Set(a.map(x => String(x || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 12);
 
 // ---------- servidor ----------
 const BASE = () => window.TOCATA_BASE || './';
@@ -81,7 +98,7 @@ async function api(metodo, rota, corpo, extra = {}) {
   if (!r.ok) throw new Error(j.erro || `Erro ${r.status}`);
   return j;
 }
-const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '' });
+const fromRow = (p, kind) => ({ id: String(p.id), title: p.titulo, composer: p.compositor || '', origin: p.origem || '', kind, summary: p.resumo, pages: p.paginas || '', importId: p.importacao_id || null, review: p.revisar || 0, createdAt: p.criado_em, classe: p.turma || '', tags: kind === 'mine' ? (p.etiquetas || []) : [] });
 
 export class ServerLibrary {
   constructor() { this.kind = 'server'; }
@@ -107,6 +124,7 @@ export class ServerLibrary {
     return { id, title: r.titulo, summary: r.resumo, review: r.revisar };
   }
   async remove(id) { await api('DELETE', `api/partituras/${id}`); }
+  async bulk(acao, ids, etiquetas = []) { return api('POST', 'api/partituras/lote', { acao, ids: ids.map(Number), etiquetas }); }
   async createPlaylist(name, items = []) { const r = await api('POST', 'api/playlists', { nome: name, itens: items }); return { id: String(r.id), name: r.nome, items: r.itens }; }
   async savePlaylist(id, { name, items }) { const r = await api('PUT', `api/playlists/${id}`, { ...(name != null ? { nome: name } : {}), ...(items != null ? { itens: items } : {}) }); return { id: String(r.id), name: r.nome, items: r.itens }; }
   async deletePlaylist(id) { await api('DELETE', `api/playlists/${id}`); }

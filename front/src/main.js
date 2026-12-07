@@ -53,7 +53,8 @@ function loadSong(song, text) {
   st.score = score; st.text = text; st.song = song || null;
   st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1;
   // adaptação feita para um instrumento (@instrument): a prática já abre nele, sem mudar a preferência salva
-  if (INSTRUMENTS[score.instrument] && score.instrument !== st.instId) { st.instId = score.instrument; $('#inst').value = st.instId; ajustarVista(); }
+  const instDaMusica = INSTRUMENTS[score.instrument] ? score.instrument : INSTRUMENTS[score.parts[0]?.instrument] ? score.parts[0].instrument : null;
+  if (instDaMusica && instDaMusica !== st.instId) { st.instId = instDaMusica; $('#inst').value = st.instId; ajustarVista(); }
   $('#speed').value = 100; $('#speed-v').textContent = '100%'; $('#transpose').value = 0;
   renderPartSelect(); renderLoopSelects(); renderStudy();
   prepare();
@@ -110,7 +111,7 @@ function startPractice(listen = false, { from = null, loop = st.repeat, player =
   const guideOn = listen || st.guide;
   transport.tracks = [
     { voice: inst.voice, notes: part.notes, shift: session.shift, gain: 0.85, muted: !guideOn || st.wait },
-    ...sc.parts.filter((p, i) => i !== st.partIdx).map(p => ({ voice: 'piano', notes: p.notes, shift: 0, gain: 0.45, muted: !st.accomp || st.wait }))
+    ...sc.parts.filter((p, i) => i !== st.partIdx).map(p => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, muted: !st.accomp || st.wait }))
   ];
   transport.metronome = st.metronome && !st.wait;
   transport.loop = loop ? [session.sA, session.sB] : null;
@@ -449,7 +450,7 @@ function applyTrack(trk, listen) {
 async function exportTrack(trk) {
   const sc = st.score, inst = INSTRUMENTS[st.instId];
   const range = measureRange(sc, trk.a, trk.b);
-  const tracks = sc.parts.map((p, i) => ({ voice: i === st.partIdx ? inst.voice : 'piano', notes: p.notes, shift: i === st.partIdx ? session.shift : 0, gain: i === st.partIdx ? 0.85 : 0.45, muted: (trk.mode === 'along' && i === st.partIdx) || (trk.mode === 'melody' && i !== st.partIdx) }));
+  const tracks = sc.parts.map((p, i) => ({ voice: i === st.partIdx ? inst.voice : vozDa(p), notes: p.notes, shift: i === st.partIdx ? session.shift : 0, gain: i === st.partIdx ? 0.85 : 0.45, muted: (trk.mode === 'along' && i === st.partIdx) || (trk.mode === 'melody' && i !== st.partIdx) }));
   setCoach('Gerando áudio…', 'info');
   const blob = await renderWav(tracks, sc.tempo, trk.speed, range, trk.mode === 'along', sc.timeSig, sc.measureStarts);
   const filename = `${sc.title} - ${trk.title}.wav`.replace(/[\\/:*?"<>|]/g, '');
@@ -530,6 +531,8 @@ function renderReport() {
 }
 
 // ---------- interface ----------
+// voz de cada parte no acompanhamento: o instrumento da parte (partitura de concerto) ou piano
+const vozDa = p => INSTRUMENTS[p.instrument]?.voice || 'piano';
 function ajustarVista() {
   const iv = INSTRUMENTS[st.instId];
   if (st.view === 'highway' && !iv.strings) setView('fall'); else if (iv.strings && st.view === 'fall' && iv.view === 'frets') setView('highway');
@@ -568,7 +571,13 @@ function bind() {
   $('#btn-play').addEventListener('click', togglePlay);
   $('#btn-restart').addEventListener('click', () => { stopAll(true); prepare(); startPractice(false); });
   $('#inst').addEventListener('change', e => { st.instId = e.target.value; store.set('inst', st.instId); stopAll(true); const iv = INSTRUMENTS[st.instId]; if (st.view === 'highway' && !iv.strings) setView('fall'); else if (iv.strings && st.view === 'fall' && iv.view === 'frets') setView('highway'); else prepare(); });
-  $('#part').addEventListener('change', e => { st.partIdx = +e.target.value; stopAll(true); renderStudy(); prepare(); });
+  $('#part').addEventListener('change', e => {
+    st.partIdx = +e.target.value; stopAll(true);
+    // partitura de concerto: a parte escolhida já diz o instrumento
+    const pi = st.score.parts[st.partIdx]?.instrument;
+    if (INSTRUMENTS[pi] && pi !== st.instId) { st.instId = pi; $('#inst').value = pi; ajustarVista(); }
+    renderStudy(); prepare();
+  });
   $('#speed').addEventListener('input', e => { st.speed = +e.target.value / 100; $('#speed-v').textContent = e.target.value + '%'; });
   $('#speed').addEventListener('change', () => { const was = st.mode === 'practice'; stopAll(true); prepare(); if (was) startPractice(false); });
   $('#loop-a').addEventListener('change', e => { st.loopA = +e.target.value; if (st.loopB < st.loopA) { st.loopB = st.loopA; $('#loop-b').value = st.loopB; } stopAll(true); prepare(); });

@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -170,5 +170,28 @@ ok('adaptar: melodia (voz de cima) para flauta doce, baixo para violão, piano m
   const auto = adaptar(sc, { ...INSTRUMENTS.violin, nome: 'Violino' });
   assert.equal(auto.semitons % 12, 0); assert.equal(auto.score.keyFifths, -1);
   assert.equal(bassLine(sc.parts[1]).length, 6);
+});
+ok('fundir em concerto: partes com instrumento e clave, grade do mais longo, avisos', () => {
+  const hino = parseTocata(HINO).score;
+  const fl = adaptar(hino, { ...INSTRUMENTS.recorder, nome: 'Flauta doce' }).score;
+  const r = fundir([{ score: fl }, { score: hino, rotulo: 'Piano', instrumento: 'piano' }]);
+  assert.deepEqual(r.avisos, []);
+  assert.deepEqual(r.score.parts.map(p => [p.name, p.instrument, p.clef]), [['Flauta doce', 'recorder', 'G'], ['Piano · Mão direita', 'piano', 'G'], ['Piano · Mão esquerda', 'piano', 'F']]);
+  assert.equal(r.score.title, '12 – Castelo Forte (concerto)'); assert.equal(r.score.instrumentation, 'Concerto: Flauta doce, Piano');
+  const back = parseTocata(toTocata(r.score)).score;
+  assert.deepEqual(back.parts.map(p => [p.instrument, p.clef, p.notes.length]), [['recorder', 'G', 6], ['piano', 'G', 12], ['piano', 'F', 12]]);
+  assert.equal(back.measures, 2); assert.equal(back.instrument, undefined);
+  // @instrument da parte sobrevive à divisão em músicas
+  assert.match(splitPieces(toTocata(r.score))[0].text, /@part Flauta doce\n@clef G\n@instrument recorder/);
+  // tom, compasso e tamanho diferentes geram avisos; a grade vem da música mais longa
+  const outra = parseTocata('@title Longa\n@time 4/4\n@key 2\n@part Violino\nD5 D5 D5 D5 | E5:w | F#5:w').score;
+  const r2 = fundir([{ score: hino }, { score: outra }]);
+  assert.deepEqual(r2.avisos.map(a => a.tipo), ['tom', 'tamanho']); assert.equal(r2.score.measures, 3);
+  assert.equal(parseTocata(toTocata(r2.score)).score.measures, 3);
+  const valsa = parseTocata('@title V\n@time 3/4\n@part M\nC4 D4 E4').score;
+  assert.ok(fundir([{ score: hino }, { score: valsa }]).avisos.some(a => a.tipo === 'compasso'));
+  // nomes repetidos ganham número; menos de duas músicas é erro
+  assert.deepEqual(fundir([{ score: fl }, { score: fl }]).score.parts.map(p => p.name), ['Flauta doce', 'Flauta doce (2)']);
+  assert.throws(() => fundir([{ score: fl }]), /duas músicas/);
 });
 console.log(`\n${n} testes de música ok`);

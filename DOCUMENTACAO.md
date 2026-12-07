@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.6.0-alpha)
+# Tocata — documentação técnica (v0.7.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   16 testes · tests/senha.test.js 7 · tests/omr.test.js 10 (provedores simulados, lotes com qpdf) · tests/api.test.js 46 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   17 testes · tests/senha.test.js 7 · tests/omr.test.js 10 (provedores simulados, lotes com qpdf) · tests/api.test.js 47 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -70,6 +70,11 @@ Durações `w h q e s t`, `.`/`..` pontuadas, `3` quiáltera; pausa `r:q`; acord
 - **Notação:** `@instrumentation <formação>` (ex.: "Canto e piano", "Piano", "Coral SATB") no cabeçalho da música; `@clef G|F|C` logo depois de cada `@part`; `@instrument <id>` marca uma adaptação (a estação de prática abre nesse instrumento, sem mudar a preferência salva).
 - **Reconhecimento:** a leitura por IA informa a formação e a clave de cada pauta. Sem essa informação, `detectarFormacao()` deduz pelas alturas (mediana abaixo de Lá2 → clave de fá) e pelos nomes das pautas (Mão direita/esquerda → piano; Canto/Voz + piano → canto e piano; Soprano/Contralto/Tenor/Baixo → coral). O resumo da música guarda `formacao`, `claves` e `sugerido`; a lista mostra "Canto e piano 𝄞𝄢" e o seletor de pauta da prática mostra a clave.
 - **Adaptar (menu "…" → "Adaptar para instrumento…"):** cria uma nova música a partir desta, escolhendo instrumento, fonte (melodia = voz mais aguda da pauta do canto ou da pauta mais aguda; baixo = voz mais grave; uma pauta; todas as pautas para instrumentos polifônicos) e tonalidade (ajustar para caber, preferindo o tom original; manter o tom mudando só de oitava; ou ±1–5 semitons). Mostra a extensão resultante e quantas notas ficam fora. A cópia não é apagada se o arquivo original for lido de novo. Função: `adaptar(score, instrumento, { fonte, transpor })` em `lib/music.mjs`.
+
+## 4.0.2 Seleção múltipla, pastas e partitura de concerto
+- **Seleção:** botão "Selecionar" no topo da lista; clique (ou Espaço na caixa) marca, Shift+clique marca o intervalo. A barra de ações oferece selecionar todas da vista, limpar, adicionar à playlist, pastas, fundir em concerto, remover da playlist (numa playlist) e excluir (só as próprias músicas).
+- **Pastas:** etiquetas das músicas (`partituras.etiquetas`, JSON; até 12 por música, 40 caracteres cada). Aparecem em "Pastas" na barra lateral, cada uma como uma vista própria; uma música pode estar em várias. `POST /api/partituras/lote` com `{ acao: 'excluir'|'etiquetar'|'desetiquetar', ids, etiquetas }` (até 1000 ids; ignora as de outros donos, exceto para admin); `PUT /api/partituras/:id` aceita `etiquetas` (substitui).
+- **Concerto:** `fundir(itens, { titulo })` em `lib/music.mjs` junta as músicas como partes de uma partitura (cada pauta de cada música vira uma parte), com `@instrument` por parte; usa compasso, andamento e tom da primeira e a grade de compassos da mais longa, e avisa quando compasso, andamento, tom ou número de compassos diferem. Na prática, cada parte do acompanhamento toca com a voz do próprio instrumento, e escolher uma parte troca para o instrumento dela.
 
 ## 4.1 Provedores de IA (leitura de partituras)
 Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pollinations,pollinations_free`); entram só os configurados, e `OMR_URL` (Audiveris) vem sempre antes. Se um falha (chave, cota, sobrecarga, tempo) ou responde sem nenhuma nota reconhecível (texto comum, só a letra, recusa), o próximo é tentado; o início da resposta descartada vai para o log (`[omr] … resposta sem notas`); a mensagem final lista o erro de cada um (sem as chaves). O motor usado fica na auditoria (`omr`, `importacao_concluida`).

@@ -10,7 +10,7 @@ public/index.html:
 check:          ## sintaxe do servidor, testes e scripts
 	@for f in server.js lib/*.js tests/*.js; do node --check $$f || exit 1; done
 	@bash -n deploy/setup-vps.sh && bash -n deploy/remote-deploy.sh && bash -n deploy/bootstrap-vps.sh && bash -n deploy/atualizar.sh && sh -n deploy/backup.sh && echo "check ok"
-test-music:     ## parser, juiz, dedilhados, formação, adaptação (16)
+test-music:     ## parser, juiz, dedilhados, formação, adaptação, fusão (17)
 	node tests/music.test.mjs
 test-senha:     ## política de senhas (7)
 	node tests/senha.test.js

@@ -117,6 +117,21 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .t-title{all:unset;cursor:pointer;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:4px}
 .t-title:focus-visible{outline:3px solid #f6b21b;outline-offset:2px}
 .t-sub{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-chk{display:none;width:20px;height:20px;margin:0;accent-color:var(--violet);cursor:pointer}
+.tracks.selecting .t-chk{display:block}
+.tracks.selecting .n,.tracks.selecting .t-play,.tracks.selecting .eq{display:none!important}
+.tracks.selecting .trk{cursor:pointer}
+.trk.marcada{background:color-mix(in srgb,var(--violet) 16%,var(--bg))}
+.selbar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;margin:8px 0;border:1px solid var(--line2);border-radius:14px;background:var(--bg);box-shadow:0 6px 18px rgba(20,12,50,.08)}
+.selbar b{margin-right:6px}.selbar .sep{width:1px;align-self:stretch;background:var(--line)}
+.pl-sec{padding:14px 12px 4px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.pl-ico.fold{display:grid;place-items:center;color:var(--violet);background:var(--panel)}
+.chip.tag{background:color-mix(in srgb,var(--violet) 12%,var(--bg));color:var(--hi)}
+.merge-list{list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}
+.merge-list li{display:grid;grid-template-columns:minmax(0,1fr) 200px auto;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:12px}
+.merge-list li div{display:flex;flex-direction:column;min-width:0}.merge-list b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:640px){.merge-list li{grid-template-columns:1fr}}
+.tag-cur{list-style:none;padding:0;display:grid;gap:6px}.tag-cur li{display:flex;gap:10px;align-items:center}.tag-sug{flex-wrap:wrap;margin-top:8px}
 .chip{display:inline-block;font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--panel);border:1px solid var(--line2);color:var(--muted);margin-right:6px;vertical-align:1px}
 .chip.warn{background:var(--warn-bg);border-color:#f6b21b;color:var(--warn-ink)}
 .wave{position:relative;height:34px;width:176px;cursor:pointer;border:0;background:none;padding:0}
@@ -334,6 +349,7 @@ body.ready .loading{display:none}
           <div class="row">
             <button id="pl-play" class="play-lg"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg><span data-i18n="play">Tocar</span></button>
             <button id="pl-shuffle" class="ghost"><span data-i18n="shuffle">Aleatório</span></button>
+            <button id="pl-select" class="ghost" aria-pressed="false">Selecionar</button>
             <button id="pl-more" class="ghost" aria-haspopup="menu" hidden><span data-i18n="plOptions">Opções da playlist</span></button>
           </div>
         </div>
@@ -341,6 +357,7 @@ body.ready .loading{display:none}
       <div class="tools">
         <label class="search"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z" fill="currentColor"/></svg><span class="sr-only" data-i18n="searchLabel">Buscar músicas</span><input id="q" type="search" autocomplete="off"></label>
       </div>
+      <div id="selbar" class="selbar" role="toolbar" aria-label="Ações nas músicas selecionadas" hidden></div>
       <div class="thead" aria-hidden="true"><span>#</span><span></span><span data-i18n="colTitle">Título</span><span data-i18n="colMelody">Melodia</span><span data-i18n="colDur">Duração</span><span></span></div>
       <ol id="tracks" class="tracks"></ol>
       <p id="tracks-empty" class="empty" hidden></p>
@@ -467,7 +484,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.6.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.7.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>

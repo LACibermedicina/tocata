@@ -230,6 +230,28 @@ async function esperarImportacao(j, id) {
     assert.equal((await req(prof, 'POST', `/api/importacoes/${r.b.id}/reler`)).s, 202); // o arquivo continua guardado
     assert.equal((await esperarImportacao(prof, r.b.id)).musicas, 2);
   });
+  await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {
+    const cria = async (titulo, j = prof) => (await req(j, 'POST', '/api/partituras', { titulo, texto: '@part M\nC4 D4 E4 F4' })).b.id;
+    const a = await cria('Lote A'), b = await cria('Lote B'), c = await cria('Lote C'), alheia = await cria('Da Ana', ana);
+    assert.equal((await req(prof, 'POST', '/api/partituras/lote', { acao: 'etiquetar', ids: [a, b, alheia], etiquetas: ['Hinos', ' Natal ', 'Hinos'] })).b.afetadas, 2);
+    let minhas = (await req(prof, 'GET', '/api/partituras')).b.minhas;
+    assert.deepEqual(minhas.find(p => p.id === a).etiquetas, ['Hinos', 'Natal']); assert.deepEqual(minhas.find(p => p.id === c).etiquetas, []);
+    assert.deepEqual((await req(ana, 'GET', '/api/partituras')).b.minhas.find(p => p.id === alheia).etiquetas, []);
+    assert.equal((await req(prof, 'POST', '/api/partituras/lote', { acao: 'desetiquetar', ids: [a], etiquetas: ['natal'] })).s, 200);
+    assert.deepEqual((await req(prof, 'GET', '/api/partituras')).b.minhas.find(p => p.id === a).etiquetas, ['Hinos']);
+    assert.deepEqual((await req(prof, 'PUT', `/api/partituras/${c}`, { etiquetas: ['Ensaio'] })).b.etiquetas, ['Ensaio']);
+    assert.equal((await req(prof, 'POST', '/api/partituras/lote', { acao: 'etiquetar', ids: [a], etiquetas: [] })).s, 400);
+    assert.equal((await req(prof, 'POST', '/api/partituras/lote', { acao: 'xyz', ids: [a] })).s, 400);
+    assert.equal((await req(prof, 'POST', '/api/partituras/lote', { acao: 'excluir', ids: [] })).s, 400);
+    const pl = (await req(prof, 'POST', '/api/playlists', { nome: 'Lote', itens: [String(a), String(b)] })).b;
+    const r = await req(prof, 'POST', '/api/partituras/lote', { acao: 'excluir', ids: [a, b, alheia] });
+    assert.equal(r.b.afetadas, 2); assert.equal(r.b.ignoradas, 1);
+    minhas = (await req(prof, 'GET', '/api/partituras')).b.minhas;
+    assert.ok(!minhas.some(p => [a, b].includes(p.id))); assert.ok(minhas.some(p => p.id === c));
+    assert.equal((await req(ana, 'GET', `/api/partituras/${alheia}`)).s, 200);
+    assert.deepEqual((await req(prof, 'GET', '/api/playlists')).b.playlists.find(p => p.id === pl.id).itens, []);
+    await req(prof, 'DELETE', `/api/playlists/${pl.id}`); await req(prof, 'DELETE', `/api/partituras/${c}`); await req(ana, 'DELETE', `/api/partituras/${alheia}`);
+  });
   let plId;
   await t('playlists: criar, validar itens, reordenar e proteger', async () => {
     const itens = [...musicas.map(String).reverse(), 'demo:ode', '99999999', String(pid), String(ppid), 'demo:ode'];

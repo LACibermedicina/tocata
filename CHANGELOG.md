@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.0-alpha — 2026-12-07
+- **Seleção múltipla** na lista de músicas ("Selecionar"; Shift+clique para intervalo; "Selecionar todas"): excluir várias de uma vez, adicionar à playlist, pôr em pasta, remover da playlist.
+- **Pastas:** agrupe músicas por pasta (etiqueta); as pastas aparecem na barra lateral e funcionam como playlists automáticas. Menu "…" → "Pastas…" para uma música só.
+- **Fundir em concerto:** escolha duas ou mais músicas (por exemplo, a adaptação para flauta e o hino original para piano), defina o instrumento e a ordem de cada uma e crie uma partitura com várias partes. Avisos quando compasso, andamento, tom ou tamanho não batem. Na prática, cada parte soa com o próprio instrumento e escolher a parte troca o instrumento.
+- Notação: `@instrument` também dentro de uma `@part`.
+- Testes: 17 de música e 47 de API.
+
 ## v0.6.0-alpha — 2026-12-07
 Formação da partitura e adaptação para instrumento.
 - **Reconhecimento da formação:** a leitura por IA informa para que a partitura foi escrita ("Canto e piano", "Piano", "Coral SATB", "Flauta doce"…) e a clave de cada pauta; quando não informa, o Tocata deduz pelas alturas e pelos nomes das pautas. A lista mostra a formação com as claves (ex.: "Canto e piano 𝄞𝄢") e a prática mostra a clave de cada pauta.
