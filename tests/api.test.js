@@ -209,6 +209,27 @@ async function esperarImportacao(j, id) {
     assert.equal((await req(ana, 'GET', `/api/importacoes/${imp1}`)).s, 404);
     assert.ok((await req(prof, 'GET', '/api/importacoes')).b.importacoes.some(i => i.id === imp1));
   });
+  await t('importação: ler de novo substitui as músicas; excluir as músicas do arquivo', async () => {
+    if (!comIA) return;
+    const r = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 coletanea'), { 'content-type': 'application/pdf', 'x-arquivo': 'reler.pdf' });
+    const a = await esperarImportacao(prof, r.b.id);
+    assert.equal(a.musicas, 2);
+    assert.equal((await req(ana, 'POST', `/api/importacoes/${r.b.id}/reler`)).s, 404);
+    assert.equal((await req(ana, 'DELETE', `/api/importacoes/${r.b.id}/partituras`)).s, 404);
+    const chamadas = mock.chamadas.length;
+    const rr = await req(prof, 'POST', `/api/importacoes/${r.b.id}/reler`);
+    assert.equal(rr.s, 202);
+    const b = await esperarImportacao(prof, r.b.id);
+    assert.equal(b.status, 'concluida', b.erro); assert.equal(b.musicas, 2);
+    assert.equal(mock.chamadas.length, chamadas + 1); // leu de novo
+    assert.equal((await req(prof, 'GET', '/api/partituras')).b.minhas.filter(p => p.importacao_id === r.b.id).length, 2); // substituiu, não duplicou
+    const d = await req(prof, 'DELETE', `/api/importacoes/${r.b.id}/partituras`);
+    assert.equal(d.b.excluidas, 2);
+    assert.equal((await req(prof, 'GET', '/api/partituras')).b.minhas.filter(p => p.importacao_id === r.b.id).length, 0);
+    assert.equal((await req(prof, 'GET', `/api/importacoes/${r.b.id}`)).b.musicas, 0);
+    assert.equal((await req(prof, 'POST', `/api/importacoes/${r.b.id}/reler`)).s, 202); // o arquivo continua guardado
+    assert.equal((await esperarImportacao(prof, r.b.id)).musicas, 2);
+  });
   let plId;
   await t('playlists: criar, validar itens, reordenar e proteger', async () => {
     const itens = [...musicas.map(String).reverse(), 'demo:ode', '99999999', String(pid), String(ppid), 'demo:ode'];

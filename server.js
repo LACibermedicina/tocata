@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { lerPartitura, motoresOMR } = require('./lib/omr.js');
+const { lerPartitura, lerEmLotes, motoresOMR } = require('./lib/omr.js');
 const { validarSenha, novoToken, MINIMO } = require('./lib/senha.js');
 
 const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   const add = (tabela, lista) => { const cols = new Set(db.prepare(`PRAGMA table_info(${tabela})`).all().map(c => c.name)); for (const [c, def] of lista) if (!cols.has(c)) db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${c} ${def}`); };
   add('usuarios', [['ultimo_login', 'TEXT'], ['senha_trocada_em', 'TEXT'], ['falhas_login', 'INTEGER NOT NULL DEFAULT 0'], ['bloqueado_ate', 'TEXT'], ['criado_por', 'INTEGER']]);
   add('sessoes', [['ip', 'TEXT'], ['agente', 'TEXT'], ['ultimo_uso', 'TEXT']]);
+  add('importacoes', [['progresso', 'TEXT']]); // v0.4.2: "páginas lidas/total" na leitura em lotes
   db.exec(`CREATE TABLE IF NOT EXISTS credenciais_temp(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE,
     tipo TEXT NOT NULL CHECK (tipo IN ('convite','redefinicao')), criado_por INTEGER, expira TEXT NOT NULL, usado_em TEXT, criado_em TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS ix_sessoes_u ON sessoes(usuario_id);
@@ -428,20 +429,26 @@ async function temPartitura(r) {
 async function processar(id) {
   const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(id);
   if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
-  db.prepare("UPDATE importacoes SET status='lendo' WHERE id=?").run(id);
+  db.prepare("UPDATE importacoes SET status='lendo', progresso=NULL, erro=NULL WHERE id=?").run(id);
   try {
     const buf = fs.readFileSync(arquivoDe(imp));
-    const r = await lerPartitura(buf, imp.tipo, { validar: temPartitura });
+    const r = await lerEmLotes(buf, imp.tipo, {
+      validar: temPartitura,
+      aoProgresso: ({ feitas, total }) => db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id)
+    });
     await musica;
     if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
     const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
     const pecas = r.formato === 'musicxml' ? [{ title: base, text: r.texto, pages: '' }] : M.splitPieces(r.texto, { fallbackTitle: base });
     if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
-    const cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
     const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
-    let n = 0;
+    let n = 0, cabe = 0;
     db.exec('BEGIN');
     try {
+      // reler o arquivo substitui as músicas da leitura anterior (só depois de a nova leitura dar certo)
+      for (const pt of db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(id)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
+      db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(id);
+      cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
       pecas.slice(0, cabe).forEach((pc, i) => {
         const a = analisar(pc.text);
         if (!a.temNotas) return;
@@ -452,7 +459,8 @@ async function processar(id) {
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     if (!n) throw new Error('nenhuma nota encontrada no arquivo');
-    const aviso = [r.truncado ? 'A leitura foi cortada por tamanho: confira a última música.' : '', pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : ''].filter(Boolean).join(' ') || null;
+    const aviso = [r.truncado ? 'Alguma resposta da IA foi cortada por tamanho: confira as músicas marcadas para revisar.' : '', pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : '',
+      r.falhas?.length ? `Páginas não lidas: ${r.falhas.join(', ')} (use "Ler de novo o arquivo" quando os provedores de IA estiverem disponíveis).` : ''].filter(Boolean).join(' ') || null;
     db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=? WHERE id=?").run(n, aviso, agora(), id);
     auditar(imp.dono_id, 'importacao_concluida', `${id}: ${n} música(s), ${r.motor}`, null);
   } catch (e) {
@@ -460,7 +468,7 @@ async function processar(id) {
     db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=? WHERE id=?").run(limpa(e.message, 300), agora(), id);
   }
 }
-const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em';
+const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em,progresso';
 rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
   if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (defina a chave de um provedor: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…).');
@@ -503,6 +511,32 @@ rota('GET', '/api/importacoes/:id/arquivo', (req, res, { u, p }) => {
   const imp = importacaoVisivel(u, p.id);
   if (!imp || !fs.existsSync(arquivoDe(imp))) return erro(res, 404, 'Arquivo original não encontrado.');
   enviar(res, 200, fs.readFileSync(arquivoDe(imp)), imp.tipo, { 'Cache-Control': 'private, max-age=3600', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(imp.arquivo)}` });
+});
+// ler de novo o arquivo guardado (sem reenviar); as músicas atuais só são trocadas quando a nova leitura termina bem
+rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+p.id);
+  if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
+  if (['na_fila', 'lendo'].includes(imp.status)) return erro(res, 409, 'A leitura ainda está em andamento.');
+  if (!fs.existsSync(arquivoDe(imp))) return erro(res, 410, 'O arquivo original não está mais no servidor: anexe o PDF de novo.');
+  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor.');
+  if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
+  db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, concluido_em=NULL WHERE id=?").run(imp.id);
+  auditar(u.id, 'importacao_relida', String(imp.id), ip);
+  enfileirar(imp.id);
+  json(res, 202, { id: imp.id, status: 'na_fila' });
+});
+rota('DELETE', '/api/importacoes/:id/partituras', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+p.id);
+  if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
+  if (imp.status === 'lendo') return erro(res, 409, 'A leitura ainda está em andamento.');
+  const ids = db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(imp.id);
+  for (const pt of ids) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
+  db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(imp.id);
+  db.prepare('UPDATE importacoes SET musicas=0 WHERE id=?').run(imp.id);
+  auditar(u.id, 'importacao_musicas_excluidas', `${imp.id}: ${ids.length}`, ip);
+  json(res, 200, { ok: true, excluidas: ids.length });
 });
 rota('DELETE', '/api/importacoes/:id', (req, res, { u, p, ip }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');

@@ -114,5 +114,7 @@ export class ServerLibrary {
   async startImport(file) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf') }); }
   async importStatus(id) { return api('GET', `api/importacoes/${id}`); }
   async pendingImports() { return (await api('GET', 'api/importacoes')).importacoes.filter(i => i.status === 'na_fila' || i.status === 'lendo'); }
+  async rereadImport(id) { return api('POST', `api/importacoes/${id}/reler`); }
+  async deleteImportSongs(id) { return api('DELETE', `api/importacoes/${id}/partituras`); }
   originalUrl(importId) { return BASE() + `api/importacoes/${importId}/arquivo`; }
 }

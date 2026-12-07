@@ -278,8 +278,10 @@ export function createLibraryUI(app) {
         return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
       }
       if (st.status === 'erro') { job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); renderJobs(); return; }
-      job.msg = st.status === 'na_fila' && st.posicao_na_fila > 1 ? t('queued', { n: st.posicao_na_fila }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) });
-      job.prog = null; renderJobs();
+      const pg = /^(\d+)\/(\d+)$/.exec(st.progresso || '');
+      job.msg = st.status === 'na_fila' && st.posicao_na_fila > 1 ? t('queued', { n: st.posicao_na_fila })
+        : pg ? t('serverReadingPages', { a: pg[1], b: pg[2], s: fmt((Date.now() - t0) / 1000) }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) });
+      job.prog = pg && +pg[2] ? +pg[1] / +pg[2] : null; renderJobs();
       await sleep(2500);
     }
   }
@@ -423,6 +425,27 @@ export function createLibraryUI(app) {
     }
     items.push('-', { label: t('reviewNotes'), action: () => openReview(id) }, { label: t('practiceThis'), action: () => practiceSong(id) }, { label: t('exportWav'), action: () => exportSong(id) });
     if (s.kind === 'mine') items.push('-', { label: t('deleteSong'), danger: true, action: () => deleteSong(id) });
+    // músicas vindas de um PDF lido no servidor: reler o arquivo inteiro ou apagar todas de uma vez
+    if (s.kind === 'mine' && /^\d+$/.test(String(s.importId || '')) && L.lib.rereadImport) {
+      const doArq = [...L.songs.values()].filter(x => String(x.importId) === String(s.importId)).map(x => x.id);
+      const f = s.origin || 'PDF', n = doArq.length;
+      items.push({ label: t('rereadFile', { n }), action: async () => {
+        if (!await confirmBox(t('confirmReread', { f, n }), t('reread'))) return;
+        try {
+          await L.lib.rereadImport(s.importId);
+          const key = 's' + s.importId;
+          const job = { key, name: f, state: 'run', msg: t('queued', { n: 1 }), prog: null, serverId: +s.importId };
+          L.jobs.set(key, job); renderJobs(); pollServer(job, Date.now());
+        } catch (e) { toast(e.message); }
+      } });
+      items.push({ label: t('deleteImportSongs', { n }), danger: true, action: async () => {
+        if (!await confirmBox(t('confirmDeleteImport', { f, n }), t('del'))) return;
+        await L.lib.deleteImportSongs(s.importId);
+        L.queue = L.queue.filter(x => !doArq.includes(x));
+        if (doArq.includes(L.currentId)) { app.stop(); L.currentId = null; }
+        await refresh();
+      } });
+    }
     openMenu(btn, items);
   }
   function plMenu(btn) {

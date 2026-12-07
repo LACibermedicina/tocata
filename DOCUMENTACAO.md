@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.4.1-alpha)
+# Tocata — documentação técnica (v0.5.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/omr.test.js 7 (provedores simulados) · tests/api.test.js 45 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   14 testes · tests/senha.test.js 7 · tests/omr.test.js 10 (provedores simulados, lotes com qpdf) · tests/api.test.js 46 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -77,6 +77,8 @@ Tentados na ordem de `AI_ORDER` (padrão `anthropic,gemini,openai,openai_alt,pol
 | `openai_alt` | `OPENAI_ALT_API_KEY`, `OPENAI_ALT_BASE_URL`, `OPENAI_ALT_MODEL`, `OPENAI_ALT_MAX_TOKENS` | depende | qualquer API compatível com OpenAI (OpenRouter, Groq, DeepSeek, Azure…) |
 | `pollinations` | `POLLINATIONS_API_KEY` (sk_…), `POLLINATIONS_MODEL` (`openai`), `POLLINATIONS_BASE_URL` (`https://gen.pollinations.ai/v1`) | depende do modelo | imagens funcionam; PDF depende do modelo por trás |
 | `pollinations_free` | `AI_POLLINATIONS_ANON=true`, `POLLINATIONS_FREE_MODEL` | depende | sem chave, limitada por IP: último recurso |
+
+**PDFs longos (hinários, coletâneas):** com mais de `OMR_PAGINAS_POR_LOTE` páginas (padrão 4), o servidor divide o PDF com `qpdf` (instalado na imagem Docker) e lê um lote de cada vez, informando à IA as páginas reais do arquivo e a música em andamento (título e pautas), para que a continuação na página seguinte não vire outra música. Lotes sem partitura respondem `@vazio`. O andamento fica em `importacoes.progresso` ("lidas/total") e aparece na tela. Um lote que falhe em todos os provedores não derruba a importação: as páginas vão no aviso final. Provedor sem crédito, com chave inválida ou modelo inexistente sai da fila no resto da importação. `POST /api/importacoes/:id/reler` lê de novo o arquivo guardado e substitui as músicas só quando a nova leitura termina; `DELETE /api/importacoes/:id/partituras` apaga as músicas do arquivo e mantém o original (ambos no menu "…" de uma música importada).
 
 Comuns: `OMR_MAX_TOKENS` (teto por resposta, 32000), `OMR_TIMEOUT_MS` (300000), `AI_PER_HOUR` (leituras por usuário por hora). `ADMIN_EMAIL`, se definido, aparece como contato no "Esqueci a senha".
 

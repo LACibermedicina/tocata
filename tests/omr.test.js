@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const PORTA = +(process.env.MOCK_OMR_PORT || 3995), B = `http://127.0.0.1:${PORTA}`;
-const reqs = [];
+const reqs = [], lotes = [];
 const NOTAS = '@title Escala\n@meter 4/4\nC4 D4 E4 F4 | G4 A4 B4 C5';
 const srv = http.createServer((rq, rs) => {
   let b = ''; rq.on('data', c => (b += c)); rq.on('end', () => {
@@ -11,6 +11,20 @@ const srv = http.createServer((rq, rs) => {
     const env = (s, o) => { rs.writeHead(s, { 'content-type': 'application/json' }); rs.end(JSON.stringify(o)); };
     // Gemini: modelo "sobrecarregado" dá 503; "ruim" dá 401; "longo" corta na 1ª rodada
     let m = rq.url.match(/^\/gemini\/models\/([^:]+):generateContent$/);
+    // hinário em lotes: responde conforme o trecho de páginas pedido na instrução
+    if (m && m[1].startsWith('lotes')) {
+      const txt = j.contents[0].parts.at(-1).text, pdf = Buffer.from(j.contents[0].parts[0].inline_data.data, 'base64');
+      const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
+      lotes.push({ ini, pdf: pdf.subarray(0, 5).toString(), anterior: (txt.match(/terminou na música "([^"]+)"/) || [])[1] || null });
+      if (m[1] === 'lotes-sem-credito' && ini >= 5) return env(402, { error: { message: 'Your credit balance is too low' } });
+      if (m[1] === 'lotes-falha' && ini === 5) return env(500, { error: { message: 'erro passageiro' } });
+      const R = {
+        1: '@title 1 – Hino A\n@pages 2-3\n@part Canto\nC4 D4 E4 F4\n@title 2 – Hino B\n@pages 4\n@part Canto\nG4 G4 G4 G4',
+        5: '@part Canto\nA4 A4 A4 A4\n@title 3 – Hino C\n@pages 6-8\n@part Canto\nB4 B4 B4 B4',
+        9: '@vazio'
+      };
+      return env(200, { candidates: [{ content: { parts: [{ text: R[ini] }] }, finishReason: 'STOP' }] });
+    }
     if (m) {
       if (rq.headers['x-goog-api-key'] !== 'AQ.chave-gemini') return env(401, { error: { message: 'API key not valid' } });
       if (m[1] === 'sobrecarregado') return env(503, { error: { message: 'The model is overloaded' } });
@@ -105,6 +119,51 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
       const e = await lerPartitura(PDF, 'application/pdf', { validar }).catch(x => x);
       assert.match(e.message, /nenhuma nota encontrada \(openai_alt: respondeu, mas sem notas/);
       assert.equal((await lerPartitura(PDF, 'application/pdf')).motor, 'openai_alt'); // sem validar, aceita
+    });
+    // PDF real de N páginas para a leitura em lotes (precisa do qpdf)
+    const temQpdf = (() => { try { require('node:child_process').execFileSync('qpdf', ['--version']); return true; } catch (e) { return false; } })();
+    const pdfDe = n => {
+      const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: n }, (_, i) => `${3 + i} 0 R`).join(' ')}] /Count ${n} >>`,
+        ...Array.from({ length: n }, () => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>')];
+      let out = '%PDF-1.4\n'; const offs = [];
+      objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+      const x = out.length;
+      out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+      return Buffer.from(out);
+    };
+    const { lerEmLotes } = require('../lib/omr.js');
+    const { splitPieces } = await import('../lib/music.mjs');
+    const validar = r => /[A-G][#b]?\d/.test(r.texto);
+    if (!temQpdf) console.log('(qpdf ausente: testes de lotes pulados)');
+    else {
+      await t('PDF longo em lotes: hino que continua no lote seguinte, página sem partitura, progresso', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes' });
+        lotes.length = 0; const prog = [];
+        const r = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4, aoProgresso: p => prog.push(`${p.feitas}/${p.total}`) });
+        assert.deepEqual(lotes.map(l => l.ini), [1, 5, 9]); assert.ok(lotes.every(l => l.pdf === '%PDF-'));
+        assert.deepEqual(lotes.map(l => l.anterior), [null, '2 – Hino B', '3 – Hino C']);
+        assert.deepEqual(prog, ['0/10', '4/10', '8/10', '10/10']);
+        assert.equal(r.paginas, 10); assert.deepEqual(r.falhas, []);
+        const pc = splitPieces(r.texto);
+        assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-8']);
+        assert.match(pc[1].text, /G4 G4 G4 G4\nA4 A4 A4 A4/);
+      });
+      await t('lote com falha não derruba a importação; sem crédito, o motor sai da fila', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes-falha' });
+        let r = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4 });
+        assert.deepEqual(r.falhas, ['5–8']); assert.deepEqual(splitPieces(r.texto).map(p => p.title), ['1 – Hino A', '2 – Hino B']);
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes-sem-credito' });
+        lotes.length = 0;
+        r = await lerEmLotes(pdfDe(12), 'application/pdf', { validar, porLote: 4 });
+        assert.deepEqual(r.falhas, ['5–8', '9–12']); assert.deepEqual(lotes.map(l => l.ini), [1, 5]); // não insiste depois do 402
+      });
+    }
+    await t('PDF curto, inválido ou imagem: leitura única', async () => {
+      config({ AI_ORDER: 'pollinations', POLLINATIONS_API_KEY: 'sk_polli', POLLINATIONS_BASE_URL: B + '/polli' });
+      reqs.length = 0;
+      assert.equal((await lerEmLotes(PDF, 'application/pdf', { validar, porLote: 4 })).motor, 'pollinations');
+      if (temQpdf) assert.equal((await lerEmLotes(pdfDe(3), 'application/pdf', { validar, porLote: 4 })).falhas, undefined);
+      assert.equal(reqs.length, temQpdf ? 2 : 1);
     });
   } finally { srv.close(); }
   console.log(`\n${n} testes de leitura por IA ok`);

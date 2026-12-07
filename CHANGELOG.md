@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0-alpha — 2026-12-07
+Hinários e coletâneas longas.
+- **Leitura em lotes:** PDFs longos são divididos (qpdf) em lotes de 4 páginas (`OMR_PAGINAS_POR_LOTE`) e lidos em sequência. Cada lote recebe as páginas reais do arquivo e a música em andamento, então um hino que continua na página seguinte segue como a mesma música, com as páginas somadas (ex.: 5-8). Antes, o arquivo inteiro ia numa chamada só e a IA inventava a divisão (ex.: um hinário de 103 hinos virou 196 "músicas" de 2 páginas).
+- **Títulos:** número impresso + nome ("12 – Castelo Forte"); instrução para transcrever a música inteira e ignorar capa, índice e páginas só de texto.
+- **Progresso** na tela: "páginas 13 de 400".
+- Lote que falha em todos os provedores não derruba a importação (as páginas aparecem no aviso); provedor sem crédito ou com chave inválida deixa de ser tentado no resto da importação.
+- **Menu "…" de uma música importada:** "Ler de novo o arquivo inteiro" (sem reenviar; substitui as músicas só quando a nova leitura termina) e "Excluir as N músicas deste arquivo" (o original continua guardado).
+- Testes: 10 de leitura por IA (com um PDF real dividido pelo qpdf) e 46 de API.
+
 ## v0.4.1-alpha — 2026-12-07
 - Corrige "nenhuma nota encontrada no arquivo" quando o primeiro provedor de IA respondia com algo que não é partitura (texto comum, só a letra, recusa): agora a resposta é validada dentro do fallback e, sem notas, o próximo provedor de `AI_ORDER` é tentado. A mensagem de erro final diz o que cada provedor fez, e o início da resposta descartada fica no log do servidor.
 
