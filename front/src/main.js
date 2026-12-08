@@ -11,6 +11,7 @@ import { LANGS, t, setLang, getLang, applyI18n } from './i18n.js';
 import { initServer } from './server-mode.js';
 import { LocalLibrary, ServerLibrary, DEMO } from './library.js';
 import { createLibraryUI } from './biblioteca.js';
+import { initDicas } from './dicas.js';
 let srv = null, libUI = null, section = 'biblioteca';
 
 const $ = s => document.querySelector(s);
@@ -26,6 +27,7 @@ const st = {
   speed: 1, loopA: 1, loopB: 1, repeat: false, wait: false, view: 'fall', guide: true, accomp: true, metronome: true,
   level: store.get('level', 'intermediario'), input: 'sim', latency: store.get('latency', 120), a4: 440, names: store.get('names', 'solf'),
   staffShow: store.get('staffShow', 'all'), // partitura: all (todas as pautas) | part (só a parte escolhida) | voice (só a voz tocada)
+  mudas: new Set(), // tracks (partes) silenciadas no acompanhamento
   mode: 'idle', // idle | practice | listen | review
   lastStats: null
 };
@@ -71,12 +73,12 @@ function loadSong(song, text) {
   if (song?.title) score.title = song.title;
   if (srv) srv.markLoaded(song && /^\d+$/.test(song.id) ? song.id : null);
   st.score = score; st.text = text; st.song = song || null;
-  st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1;
+  st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1; st.mudas = new Set();
   // adaptação feita para um instrumento (@instrument): a prática já abre nele, sem mudar a preferência salva
   const instDaMusica = INSTRUMENTS[score.instrument] ? score.instrument : INSTRUMENTS[score.parts[0]?.instrument] ? score.parts[0].instrument : null;
   if (instDaMusica && instDaMusica !== st.instId) { st.instId = instDaMusica; $('#inst').value = st.instId; ajustarVista(); }
   $('#speed').value = 100; $('#speed-v').textContent = '100%'; $('#transpose').value = 0;
-  renderPartSelect(); renderLoopSelects(); renderStudy();
+  renderPartSelect(); renderLoopSelects(); renderStudy(); updateLoopBadge();
   prepare();
   return errors;
 }
@@ -134,7 +136,7 @@ function startPractice(listen = false, { from = null, loop = st.repeat, player =
   transport.tracks = [
     // com microfone, a melodia toca mais baixa (com fone de ouvido, não interfere na detecção)
     { voice: inst.voice, notes: part.notes, shift: session.shift, gain: st.input === 'mic' && !listen ? 0.5 : 0.85, muted: !guideOn || st.wait },
-    ...sc.parts.filter((p, i) => i !== st.partIdx).map(p => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, muted: !st.accomp || st.wait }))
+    ...sc.parts.map((p, i) => ({ p, i })).filter(({ i }) => i !== st.partIdx).map(({ p, i }) => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, parte: i, muted: !st.accomp || st.wait || st.mudas.has(i) }))
   ];
   transport.metronome = st.metronome && !st.wait;
   transport.loop = loop ? [session.sA, session.sB] : null;
@@ -570,7 +572,26 @@ function renderPartSelect() {
   const claves = new Map(detectarFormacao(st.score).pautas.map(x => [x.nome, x.clave]));
   sel.innerHTML = st.score.parts.map((p, i) => `<option value="${i}">${claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] + ' ' : ''}${esc(p.name)}</option>`).join('');
   sel.value = st.partIdx;
-  sel.closest('label').hidden = st.score.parts.length < 2;
+  renderTrackBar(claves);
+}
+// tracks: cada parte da música (canto, mão direita, mão esquerda, harmonia…) é uma track; escolhe-se a que se pratica
+// e as outras tocam juntas como acompanhamento, cada uma podendo ser silenciada
+function renderTrackBar(claves) {
+  const bar = $('#trk-bar');
+  const ps = st.score.parts;
+  if (ps.length < 2) { bar.innerHTML = ''; return; }
+  const SPK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" fill="currentColor"/></svg>';
+  const MUD = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zm13.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z" fill="currentColor"/></svg>';
+  bar.innerHTML = `<span class="trk-lbl" data-i18n="tracks">${esc(t('tracks'))}</span>` + ps.map((p, i) => {
+    const sel = i === st.partIdx, muda = !sel && st.mudas.has(i);
+    const nome = `${claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] + ' ' : ''}${p.name}`;
+    return `<span class="trk-c${muda ? ' mudo' : ''}"><button class="tk-sel" data-tk="${i}" aria-pressed="${sel}" data-explica="ex_track">${esc(nome)}</button>${sel ? '' : `<button class="tk-mute" data-mute="${i}" aria-pressed="${muda}" aria-label="${esc(t(muda ? 'trackUnmute' : 'trackMute', { t: p.name }))}" data-explica="ex_trackMute">${muda ? MUD : SPK}</button>`}</span>`;
+  }).join('');
+}
+function updateLoopBadge() {
+  const b = $('#loop-badge'); if (!b || !st.score) return;
+  const tudo = st.loopA === 1 && st.loopB === st.score.measures;
+  b.textContent = tudo && !st.repeat ? '' : `${st.loopA}–${st.loopB}${st.repeat ? ' ↻' : ''}`;
 }
 function renderLoopSelects() {
   const n = st.score.measures;
@@ -589,7 +610,7 @@ function renderFlags() {
 }
 function relang(l) {
   setLang(l); store.set('lang', l);
-  applyI18n(); renderFlags(); renderInstSelect(); renderStudy(); renderReport(); libUI?.relang();
+  applyI18n(); renderFlags(); renderInstSelect(); renderStudy(); renderReport(); libUI?.relang(); if (st.score) renderPartSelect();
   if (session && st.mode === 'idle') prepare();
   if (session) { $('#inst-title').textContent = INSTRUMENTS[st.instId].name[l] || INSTRUMENTS[st.instId].name.pt; updateNow(session.cur, session.targets[(session.cur?.idx ?? -1) + 1], null, true); }
   $('#overlay-text').textContent = t('pressPlay');
@@ -604,17 +625,29 @@ function bind() {
     // partitura de concerto: a parte escolhida já diz o instrumento
     const pi = st.score.parts[st.partIdx]?.instrument;
     if (INSTRUMENTS[pi] && pi !== st.instId) { st.instId = pi; $('#inst').value = pi; ajustarVista(); }
-    renderStudy(); prepare();
+    renderPartSelect(); renderStudy(); prepare();
   });
   $('#speed').addEventListener('input', e => { st.speed = +e.target.value / 100; $('#speed-v').textContent = e.target.value + '%'; });
   $('#speed').addEventListener('change', () => { const was = st.mode === 'practice'; stopAll(true); prepare(); if (was) startPractice(false); });
   $('#loop-a').addEventListener('change', e => { st.loopA = +e.target.value; if (st.loopB < st.loopA) { st.loopB = st.loopA; $('#loop-b').value = st.loopB; } stopAll(true); prepare(); });
   $('#loop-b').addEventListener('change', e => { st.loopB = +e.target.value; if (st.loopA > st.loopB) { st.loopA = st.loopB; $('#loop-a').value = st.loopA; } stopAll(true); prepare(); });
-  $('#repeat').addEventListener('change', e => { st.repeat = e.target.checked; });
+  $('#repeat').addEventListener('change', e => { st.repeat = e.target.checked; updateLoopBadge(); });
+  ['#loop-a', '#loop-b'].forEach(s => $(s).addEventListener('change', updateLoopBadge));
+  $('#trk-bar').addEventListener('click', e => {
+    const sel = e.target.closest('[data-tk]'), mu = e.target.closest('[data-mute]');
+    if (sel && +sel.dataset.tk !== st.partIdx) { const s = $('#part'); s.value = sel.dataset.tk; st.mudas.delete(+sel.dataset.tk); s.dispatchEvent(new Event('change')); return; }
+    if (mu) {
+      const i = +mu.dataset.mute;
+      if (st.mudas.has(i)) st.mudas.delete(i); else st.mudas.add(i);
+      if (transport) transport.tracks.forEach(tr => { if (tr.parte === i) tr.muted = !st.accomp || st.wait || st.mudas.has(i); });
+      renderTrackBar(new Map(detectarFormacao(st.score).pautas.map(x => [x.nome, x.clave])));
+      $(`#trk-bar [data-mute="${i}"]`)?.focus();
+    }
+  });
   $$('[name=mode]').forEach(r => r.addEventListener('change', e => { st.wait = e.target.value === 'wait'; stopAll(true); prepare(); }));
   $$('[name=view]').forEach(r => r.addEventListener('change', e => setView(e.target.value)));
   $('#guide').addEventListener('change', e => { st.guide = e.target.checked; if (transport?.tracks[0] && st.mode === 'practice') transport.tracks[0].muted = !st.guide || st.wait; });
-  $('#accomp').addEventListener('change', e => { st.accomp = e.target.checked; if (transport && st.mode === 'practice') transport.tracks.slice(1).forEach(tr => { tr.muted = !st.accomp || st.wait; }); });
+  $('#accomp').addEventListener('change', e => { st.accomp = e.target.checked; if (transport && st.mode === 'practice') transport.tracks.slice(1).forEach(tr => { tr.muted = !st.accomp || st.wait || st.mudas.has(tr.parte); }); });
   $('#metro').addEventListener('change', e => { st.metronome = e.target.checked; if (transport) transport.metronome = st.metronome && !st.wait; });
   $('#level').addEventListener('change', e => { st.level = e.target.value; store.set('level', st.level); stopAll(true); prepare(); });
   $('#in-select').addEventListener('change', async e => {
@@ -646,7 +679,7 @@ function bind() {
   $('#rec-file').addEventListener('change', e => analyseRecording(e.target.files[0]));
   $('#btn-review').addEventListener('click', startReview);
   // relatório: compasso → loop
-  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; $('#speed-v').textContent = '75%'; renderLoopSelects(); prepare(); go('praticar'); });
+  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; $('#speed-v').textContent = '75%'; renderLoopSelects(); updateLoopBadge(); prepare(); go('praticar'); });
 }
 function setView(v) {
   st.view = v;
@@ -701,14 +734,16 @@ const app = {
   seekIdle(f) { if (session) session.pausedBeat = session.sA + f * (session.sB - session.sA); },
   exportWav() { if (st.score) exportTrack(playlistTracks()[0]); },
   setCoach,
-  refreshOMR: () => libUI?.refreshProvider()
+  refreshOMR: () => libUI?.refreshProvider(),
+  // depois de importar ou praticar, o saldo de créditos e as notificações se atualizam
+  avisos: () => srv?.atualizarAvisos?.()
 };
 
 function boot() {
   setLang(store.get('lang', 'pt'));
   stage = new Stage($('#stage'));
   fing3d = new Fingering3D($('#three'));
-  renderFlags(); renderInstSelect(); applyI18n(); bind();
+  renderFlags(); renderInstSelect(); applyI18n(); bind(); initDicas(t);
   $('#level').value = st.level; $('#names').value = st.names; $('#latency').value = st.latency; $('#latency-v').textContent = st.latency;
   if (INSTRUMENTS[st.instId].view === 'frets') st.view = 'highway';
   $$('[name=view]').forEach(r => { r.checked = r.value === st.view; });

@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.9.0-alpha)
+# Tocata — documentação técnica (v0.10.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -24,7 +24,7 @@ front/src/*.js         interface (ES modules) → front/build.mjs → public/ind
   server-mode.js       login, link de convite/nova senha, troca obrigatória, seção Conta (perfil, senha, sessões, turmas, usuários e credenciais, auditoria)
   i18n.js              textos em PT, EN, ES, IT, FR
 public/privacidade.html, favicon.svg, robots.txt
-tests/music.test.mjs   20 testes · tests/senha.test.js 7 · tests/omr.test.js 14 (provedores simulados, lotes com qpdf, estrutura por pdftotext) · tests/api.test.js 48 testes (sobe uma IA simulada na porta 3998)
+tests/music.test.mjs   20 testes · tests/senha.test.js 7 · tests/omr.test.js 14 (provedores simulados, lotes com qpdf, estrutura por pdftotext) · tests/api.test.js 52 testes (sobe uma IA simulada na porta 3998)
 deploy/                bootstrap-vps.sh, atualizar.sh, setup-vps.sh, remote-deploy.sh, nginx-tocata.conf, backup.sh
 tools/                 publicar-tocata.sh, configurar-secrets.sh (rodam no Mac)
 ```
@@ -159,3 +159,16 @@ Ninguém altera a própria conta nem o root pela administração (o root muda s�
 
 ## 8. LGPD
 Consentimento versionado (`2026-12-01`) gravado no cadastro ou no aceite do convite (conta criada pelo admin começa sem consentimento); áudio do microfone nunca sai do aparelho; arquivos anexados ficam em `uploads/` com permissão 600 e só o dono (ou alunos da turma da música, ou admin) os vê; exportação JSON completa (inclui playlists e importações); exclusão em cascata (arquivos enviados, músicas, playlists, importações, práticas, vínculos, sessões) e remoção do IP na auditoria; backups por 14 dias; política em `/privacidade`.
+
+
+## v0.10 — erros, notificações, créditos tm3d, projetos (tracks)
+
+**Log de erros.** `registrarErro()` grava em `erros` (rota, status, mensagem, detalhe técnico) e devolve o código `E` + id com 5 dígitos. A resposta ao usuário traz só `Não foi possível concluir agora. Código do erro: E00042.` (`{ erro, codigo }`); a importação guarda `Código do erro: …` em `importacoes.erro`. Usuário e administradores ativos recebem notificação (`notificacoes`). Rotas: `GET /api/admin/erros?codigo=E00042&pendentes=1`, `POST /api/admin/erros/:codigo/resolver`. Todo erro sem `status` capturado no roteador vira código. `GET /api/omr/status` só lista `engines` para administradores.
+
+**Notificações.** `GET /api/eu/notificacoes` (50 últimas + `nao_lidas`), `POST /api/eu/notificacoes/lidas`. Guardam-se até 200 por usuário.
+
+**Créditos (tm3d).** Colunas `usuarios.creditos` (padrão 100), `creditos_usados`, `promocional`, `renovacoes`, `codigo_teste`; tabela `consumo`. `debitar(uid, recurso, quantidade)` com `CUSTOS` padrão: `ia_pagina` 0,2 (por página lida pela IA; na importação, cobrada pelo progresso, sem cobrar de novo na retomada — `importacoes.cobrado`), `armazenamento_mb` 0,05 (por MB enviado), `pratica` 0,01, `partitura` 0,02 (criar, ou editar o texto). `TM3D_CUSTOS='{"ia_pagina":0.3}'` ajusta. Sem saldo (e não administrador nem promocional): `402` em `/api/omr`, `/api/importacoes` e `reler`. Promocional: quando o saldo chega a 0, soma 100 e conta uma renovação. Estrelas = `floor(creditos_usados / 100)`. Avisos por notificação: recarga, saldo ≤ 10, saldo esgotado, renovação, nova estrela. Rotas: `GET /api/eu/creditos` (saldo, usados, médias por dia e por uso, por recurso, custos, últimos usos), `GET /api/admin/creditos`, `GET|POST /api/admin/codigos`, `DELETE /api/admin/codigos/:codigo`; `PATCH /api/admin/usuarios/:id` aceita `creditos_ajuste` e `promocional`; `POST /api/auth/cadastro` aceita `codigo` (tabela `codigos_teste` com limite de usos, ou `TM3D_CODIGOS` separados por vírgula). `/api/sessao` traz `usuario.creditos` para o cabeçalho.
+
+**Projetos (melodia + harmonia).** `POST /api/importacoes` com `X-Projeto` (8–40 caracteres), `X-Projeto-Total` e `X-Projeto-Ordem`. Cada parte é lida sozinha e guarda o texto em `importacoes.resultado`; quando todas terminam (lidas ou com erro), `fecharProjeto` junta com `juntarPartes()` (lib/music.mjs): arquivos com uma música cada viram uma música; com várias, casam pelo título/número (`mesmaMusica`, números comparados como número). As partes dos arquivos seguintes entram com `@compasso 1` (paralelas). As músicas ficam na primeira parte lida; `GET /api/importacoes/:id` de qualquer parte devolve o estado do conjunto (`projeto.partes`). Reler relê todas as partes.
+
+**Interface.** `front/src/dicas.js`: rótulo ao passar o mouse/focar (350 ms) e explicação com seta (`data-explica`, 1,5 s); abre e fecha os painéis `.pop` da barra de prática. A barra de tracks (`#trk-bar`) substitui o seletor de parte (que continua oculto, como fonte do estado); `st.mudas` silencia tracks do acompanhamento.

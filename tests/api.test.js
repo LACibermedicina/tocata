@@ -25,6 +25,9 @@ const mockSrv = http.createServer((rq, rs) => {
     const j = JSON.parse(b); mock.chamadas.push(j);
     const doc = Buffer.from(j.messages[0].content[0].source.data, 'base64').toString();
     let text = COLETANEA, stop = 'end_turn';
+    if (doc.includes('FALHA')) { rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada do provedor anthropic' } })); }
+    if (doc.includes('MELODIA')) text = '@title Ave Maria\n@tempo 80\n@time 4/4\n@key 0\n@part Melodia\nC4 D4 E4 F4 | G4:w';
+    if (doc.includes('HARMONIA')) text = '@title Ave Maria (harmonia)\n@time 4/4\n@part Piano\n@clef F\nC3:w | G2:w';
     if (doc.includes('LONGO')) {
       if (j.messages.length === 1) { text = '@title Peça A\n@pages 1\n@part M\nC4 D4 E4 F4 | G4:w\n@title Peça B\n@pages 2\n@part M\nC5 D5 E5 F5 | G5:w\nC5 D5'; stop = 'max_tokens'; }
       else text = 'C5 D5 E5 F5 | C5:w';
@@ -161,7 +164,8 @@ async function esperarImportacao(j, id) {
   await t('OMR: status e recusa sem chave / sem login / tipo errado', async () => {
     const s = await req(ana, 'GET', '/api/omr/status');
     assert.equal(s.s, 200);
-    comIA = s.b.engines.includes('claude');
+    comIA = s.b.ok; assert.equal(s.b.engines, undefined); // provedores de IA: só o administrador vê
+    if (comIA) assert.ok((await req(root, 'GET', '/api/omr/status')).b.engines.includes('claude'));
     if (!comIA) {
       assert.equal(s.b.ok, false);
       assert.equal((await req(ana, 'POST', '/api/omr', Buffer.from('%PDF-1.4 x'), { 'content-type': 'application/pdf' })).s, 503);
@@ -229,6 +233,78 @@ async function esperarImportacao(j, id) {
     assert.equal((await req(prof, 'GET', `/api/importacoes/${r.b.id}`)).b.musicas, 0);
     assert.equal((await req(prof, 'POST', `/api/importacoes/${r.b.id}/reler`)).s, 202); // o arquivo continua guardado
     assert.equal((await esperarImportacao(prof, r.b.id)).musicas, 2);
+  });
+  await t('projeto: melodia e harmonia em arquivos separados viram uma música, com as partes juntas', async () => {
+    if (!comIA) return;
+    const env = (nome, txt, ordem) => req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 ' + txt), { 'content-type': 'application/pdf', 'x-arquivo': nome, 'x-projeto': 'proj-ave-' + sufixo, 'x-projeto-total': '2', 'x-projeto-ordem': String(ordem) });
+    const a = await env('ave-melodia.pdf', 'MELODIA', 0), b = await env('ave-harmonia.pdf', 'HARMONIA', 1);
+    assert.equal(a.s, 202); assert.equal(b.s, 202);
+    const fa = await esperarImportacao(prof, a.b.id), fb = await esperarImportacao(prof, b.b.id);
+    assert.equal(fa.status, 'concluida', fa.erro); assert.equal(fb.status, 'concluida');
+    assert.equal(fa.musicas, 1); assert.deepEqual(fa.partituras.map(p => p.titulo), ['Ave Maria']); assert.deepEqual(fb.partituras.map(p => p.id), fa.partituras.map(p => p.id));
+    const pt = (await req(prof, 'GET', `/api/partituras/${fa.partituras[0].id}`)).b;
+    assert.match(pt.texto, /@part Melodia[\s\S]*@part Piano/); assert.equal(pt.resumo.measures, 2); assert.equal(pt.origem, 'ave-melodia.pdf + ave-harmonia.pdf');
+    // ler de novo o projeto relê as duas partes e mantém uma música só
+    assert.equal((await req(prof, 'POST', `/api/importacoes/${b.b.id}/reler`)).s, 202);
+    const fr = await esperarImportacao(prof, a.b.id);
+    assert.equal(fr.status, 'concluida', fr.erro); assert.equal(fr.musicas, 1);
+    assert.equal((await req(prof, 'GET', '/api/partituras')).b.minhas.filter(p => p.titulo === 'Ave Maria').length, 1);
+  });
+  await t('erros: o usuário vê só o código; o administrador vê o detalhe e ambos são notificados', async () => {
+    if (!comIA) return;
+    const r = await req(ana, 'POST', '/api/omr', Buffer.from('%PDF-1.4 FALHA'), { 'content-type': 'application/pdf' });
+    assert.equal(r.s, 502); const cod = (/Código do erro: (E\d{5})/.exec(r.b.erro) || [])[1];
+    assert.ok(cod, r.b.erro); assert.doesNotMatch(r.b.erro, /anthropic|claude|gemini|api|chave|key/i);
+    const imp = await req(ana, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 FALHA'), { 'content-type': 'application/pdf', 'x-arquivo': 'falha.pdf' });
+    const fim = await esperarImportacao(ana, imp.b.id);
+    assert.equal(fim.status, 'erro'); assert.match(fim.erro, /^Código do erro: E\d{5}$/);
+    const nts = (await req(ana, 'GET', '/api/eu/notificacoes')).b;
+    assert.ok(nts.nao_lidas >= 2); assert.ok(nts.notificacoes.some(n => n.codigo === cod && !/anthropic/i.test(n.texto)));
+    assert.equal((await req(ana, 'GET', '/api/admin/erros')).s, 403);
+    const adm = (await req(root, 'GET', `/api/admin/erros?codigo=${cod}`)).b;
+    assert.equal(adm.erros.length, 1); assert.equal(adm.erros[0].codigo, cod); assert.match(adm.erros[0].detalhe, /anthropic|claude/i); assert.equal(adm.erros[0].usuario_nome, 'Ana');
+    assert.ok((await req(root, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => n.codigo === cod && n.texto === `Erro ${cod} registrado.`));
+    assert.equal((await req(root, 'POST', `/api/admin/erros/${cod}/resolver`)).s, 200);
+    assert.ok((await req(root, 'GET', `/api/admin/erros?codigo=${cod}`)).b.erros[0].resolvido_em);
+    assert.equal((await req(ana, 'POST', '/api/eu/notificacoes/lidas')).s, 200);
+    assert.equal((await req(ana, 'GET', '/api/eu/notificacoes')).b.nao_lidas, 0);
+  });
+  await t('créditos tm3d: saldo inicial, débito e média; sem saldo a leitura para; recarga pelo admin', async () => {
+    const eu = (await req(ana, 'GET', '/api/sessao')).b.usuario;
+    assert.ok(eu.creditos.saldo < 100 && eu.creditos.saldo > 50, String(eu.creditos.saldo)); assert.equal(eu.creditos.promocional, false);
+    const c0 = (await req(ana, 'GET', '/api/eu/creditos')).b;
+    await req(ana, 'POST', '/api/partituras', { titulo: 'Crédito', texto: '@part M\nC4 D4 E4 F4' });
+    const c1 = (await req(ana, 'GET', '/api/eu/creditos')).b;
+    assert.equal(+(c0.saldo - c1.saldo).toFixed(3), 0.02); assert.ok(c1.por_recurso.some(r => r.recurso === 'partitura' && r.nome)); assert.ok(c1.media_por_uso > 0 && c1.media_diaria > 0);
+    assert.ok(c1.custos.some(c => c.recurso === 'ia_pagina'));
+    await req(root, 'PATCH', `/api/admin/usuarios/${eu.id}`, { creditos_ajuste: -(c1.saldo + 1) });
+    assert.ok((await req(ana, 'GET', '/api/eu/creditos')).b.saldo < 0);
+    assert.equal((await req(ana, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 coletanea'), { 'content-type': 'application/pdf' })).s, comIA ? 402 : 503);
+    if (comIA) assert.equal((await req(ana, 'POST', '/api/omr', Buffer.from('%PDF-1.4 coletanea'), { 'content-type': 'application/pdf' })).s, 402);
+    await req(root, 'PATCH', `/api/admin/usuarios/${eu.id}`, { creditos_ajuste: 50 });
+    assert.ok((await req(ana, 'GET', '/api/eu/creditos')).b.saldo > 48);
+    assert.ok((await req(ana, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => n.tipo === 'creditos' && /Recarga de 50/.test(n.texto)));
+    const adm = (await req(root, 'GET', '/api/admin/usuarios')).b.usuarios.find(x => x.id === eu.id);
+    assert.ok(adm.creditos > 48 && adm.creditos_usados > 0);
+    assert.ok((await req(root, 'GET', '/api/admin/creditos')).b.por_recurso.length);
+  });
+  await t('créditos: código de teste no cadastro renova 100 quando acaba e conta estrelas', async () => {
+    assert.equal((await req(jar(), 'POST', '/api/auth/cadastro', { nome: 'Teo', email: `teo-${sufixo}@ex.com`, senha: 'segredo-teo-9', consentimento: true, codigo: 'NAO-EXISTE' })).s, 400);
+    const novo = (await req(root, 'POST', '/api/admin/codigos', { codigo: 'promo-' + sufixo, max_usos: 1 })).b;
+    assert.equal(novo.codigo, ('PROMO-' + sufixo).toUpperCase());
+    const teo = jar();
+    const r = await req(teo, 'POST', '/api/auth/cadastro', { nome: 'Teo', email: `teo-${sufixo}@ex.com`, senha: 'segredo-teo-9', consentimento: true, codigo: novo.codigo.toLowerCase() });
+    assert.equal(r.s, 201); assert.equal(r.b.usuario.creditos.promocional, true);
+    assert.equal((await req(jar(), 'POST', '/api/auth/cadastro', { nome: 'Lia', email: `lia-${sufixo}@ex.com`, senha: 'segredo-lia-9', consentimento: true, codigo: novo.codigo })).s, 400); // esgotado
+    const amb = await req(jar(), 'POST', '/api/auth/cadastro', { nome: 'Rui', email: `rui-${sufixo}@ex.com`, senha: 'segredo-rui-9', consentimento: true, codigo: 'teste-m3d' });
+    assert.equal(amb.s, 201); assert.equal(amb.b.usuario.creditos.promocional, true); // código do ambiente (TM3D_CODIGOS)
+    await req(root, 'PATCH', `/api/admin/usuarios/${r.b.usuario.id}`, { creditos_ajuste: -99.99 });
+    await req(teo, 'POST', '/api/partituras', { titulo: 'Renova', texto: '@part M\nC4 D4 E4 F4' });
+    const c = (await req(teo, 'GET', '/api/eu/creditos')).b;
+    assert.equal(c.renovacoes, 1); assert.ok(c.saldo > 99.9 && c.saldo < 100);
+    assert.ok((await req(teo, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => /renovados/.test(n.texto)));
+    assert.equal((await req(teo, 'GET', '/api/admin/codigos')).s, 403);
+    assert.equal((await req(root, 'DELETE', `/api/admin/codigos/${novo.codigo}`)).s, 200);
   });
   await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {
     const cria = async (titulo, j = prof) => (await req(j, 'POST', '/api/partituras', { titulo, texto: '@part M\nC4 D4 E4 F4' })).b.id;
@@ -301,7 +377,7 @@ async function esperarImportacao(j, id) {
     const r = await req(ana, 'GET', '/api/eu/exportar');
     assert.equal(r.s, 200); assert.match(r.h.get('content-disposition'), /attachment/);
     assert.equal(r.b.usuario.email, `ana-${sufixo}@ex.com`);
-    assert.equal(r.b.partituras.length, 1); assert.equal(r.b.praticas.length, 2);
+    assert.equal(r.b.partituras.length, 2); assert.equal(r.b.praticas.length, 2); assert.ok(r.b.consumo.length && r.b.creditos && r.b.notificacoes.length);
     assert.ok(r.b.usuario.consentimento_versao);
     assert.ok(!JSON.stringify(r.b).includes('scrypt$'));
   });

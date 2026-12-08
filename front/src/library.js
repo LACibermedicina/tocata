@@ -134,7 +134,8 @@ export class ServerLibrary {
   async savePlaylist(id, { name, items }) { const r = await api('PUT', `api/playlists/${id}`, { ...(name != null ? { nome: name } : {}), ...(items != null ? { itens: items } : {}) }); return { id: String(r.id), name: r.nome, items: r.itens }; }
   async deletePlaylist(id) { await api('DELETE', `api/playlists/${id}`); }
   // importações (leitura por IA no servidor, em segundo plano)
-  async startImport(file) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf') }); }
+  // projeto: { projeto, total, ordem } — arquivos que formam as mesmas músicas (melodia, harmonia…)
+  async startImport(file, proj) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf'), ...(proj ? { 'X-Projeto': proj.projeto, 'X-Projeto-Total': String(proj.total), 'X-Projeto-Ordem': String(proj.ordem) } : {}) }); }
   async importStatus(id) { return api('GET', `api/importacoes/${id}`); }
   async pendingImports() { return (await api('GET', 'api/importacoes')).importacoes.filter(i => i.status === 'na_fila' || i.status === 'lendo'); }
   async rereadImport(id) { return api('POST', `api/importacoes/${id}/reler`); }

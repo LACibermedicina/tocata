@@ -14,7 +14,7 @@
    PICTURE a lista de músicas como num app de streaming; o palco do jogo ao lado do instrumento em 3D
    COLOUR palco índigo #17122b; papel branco na biblioteca; vermelho Dó #e5302b no play; 12 cores por nota
    TYPE Outfit 700 nos títulos + Inter no texto
-   LAYOUT barra de seções no alto; Biblioteca (playlists | lista), Praticar (palco + 3D + grupos de controles), Progresso, Ajuda; player fixo embaixo */
+   LAYOUT barra de seções no alto; Biblioteca (playlists | lista), Praticar (tracks + palco + 3D + barra de ícones com dicas), Progresso, Ajuda; player fixo embaixo */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#100d1c);--ink:light-dark(#17122b,#eeeaf7);--muted:light-dark(#5d5775,#a7a0c0);--line:light-dark(#e4e0ee,#2b2542);--line2:light-dark(#cfc8e2,#3d3560);--panel:light-dark(#f7f5fb,#17132a);--hi:light-dark(#6a4ba1,#c4b2ff);--stage:#17122b;--stage2:#211a3d;--sink:#0f0b1f;--sink-ink:#eeeaf7;--sink-muted:#a9a1c8;--accent:#e5302b;--accent-btn:#d42c27;--violet:#6a4ba1;--good:#169b62;--bad:light-dark(#c8243a,#ff7a8a);--warn-bg:light-dark(#fff4d6,#3a2c08);--warn-ink:light-dark(#7a5200,#ffd77a);
 --pc0:#e5302b;--pc1:#f0562a;--pc2:#f58a1f;--pc3:#f6b21b;--pc4:#f2d51a;--pc5:#5cb946;--pc6:#1fa38f;--pc7:#1a8fd6;--pc8:#3f63c4;--pc9:#6a4ba1;--pc10:#a24fa6;--pc11:#e04e96}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -149,6 +149,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .wave .w0 rect{fill:var(--line2)}.wave .w1 rect{fill:var(--accent)}
 .t-dur{font-variant-numeric:tabular-nums;color:var(--muted);text-align:right;font-size:14px}
 .t-acts{display:flex;gap:6px;align-items:center;justify-content:flex-end}
+.ic-l{width:46px;height:46px;border-radius:50%;border:1px solid var(--line2);background:var(--bg);color:var(--muted);display:grid;place-items:center}
+.ic-l:hover{border-color:var(--violet);color:var(--ink)}.ic-l[aria-pressed=true]{background:var(--violet);border-color:var(--violet);color:#fff}
 .ic-sm{width:40px;height:40px;border-radius:10px;border:1px solid transparent;background:none;display:grid;place-items:center;color:var(--muted)}
 .ic-sm:hover{border-color:var(--line2);color:var(--ink)}
 .eq{display:none;gap:2px;align-items:flex-end;height:16px}
@@ -204,6 +206,35 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .meter{position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,#d92d3e 0,#f6b21b 30%,#169b62 45%,#169b62 55%,#f6b21b 70%,#d92d3e 100%);opacity:.85}
 .meter i{position:absolute;top:-4px;width:4px;height:18px;margin-left:-2px;background:#fff;border-radius:2px;left:50%;transition:left .15s}
 .meters .v{text-align:right;font-variant-numeric:tabular-nums;color:var(--sink-ink)}
+.ctl-bar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:center;margin:14px max(2vw,16px);padding:10px 14px;border:1px solid #30284f;border-radius:18px;background:#1b1534}
+.cb-g{display:flex;align-items:center;gap:8px;padding:0 4px}
+.cb-g+.cb-g{border-left:1px solid #30284f;padding-left:14px}
+.cb-speed{display:flex;align-items:center;gap:6px;color:var(--sink-muted);font-size:13px}.cb-speed input{width:110px}.cb-speed b{color:var(--sink-ink);min-width:3em;font-variant-numeric:tabular-nums}
+.icseg span{display:grid!important;place-items:center;width:44px;height:42px;padding:0!important}
+.tg{position:relative;width:44px;height:44px;border-radius:12px;border:1px solid #3b3360;background:#221b3f;color:var(--sink-muted);display:grid;place-items:center;cursor:pointer}
+.tg input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.tg:has(input:checked){background:#f6b21b;color:#17122b;border-color:#f6b21b}
+.tg:has(input:focus-visible){outline:3px solid #fff;outline-offset:2px}
+.pop-w{position:relative}
+.ic[aria-expanded=true]{background:#f6b21b;color:#17122b;border-color:#f6b21b}
+.ic .badge{position:absolute;bottom:-6px;right:-6px;font:700 10px/1 Inter,sans-serif;font-style:normal;background:#6a4ba1;color:#fff;border-radius:999px;padding:3px 5px}.ic .badge:empty{display:none}.pop-w .ic{position:relative}
+.pop{position:absolute;z-index:12;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%);min-width:300px;max-width:min(92vw,360px);display:grid;gap:10px;padding:14px;border-radius:14px;background:#221b3f;border:1px solid #4a4078;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+.pop::after{content:"";position:absolute;top:100%;left:50%;margin-left:-8px;border:8px solid transparent;border-top-color:#4a4078}
+.pop .ctl{flex-wrap:wrap}
+.trk-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.trk-bar:empty{display:none}
+.trk-c{display:inline-flex;align-items:stretch;border:1px solid #3b3360;border-radius:999px;background:#221b3f;overflow:hidden}
+.trk-c button{border:0;background:none;color:var(--sink-muted);min-height:40px;padding:0 12px;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
+.trk-c .tk-sel[aria-pressed=true]{background:#f6b21b;color:#17122b}
+.trk-c .tk-mute{border-left:1px solid #3b3360;padding:0 10px}
+.trk-c .tk-mute[aria-pressed=true]{color:#ff7a8a}
+.trk-c.mudo .tk-sel{text-decoration:line-through;opacity:.7}
+.trk-lbl{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--sink-muted);margin-right:4px}
+.dica{position:fixed;z-index:60;max-width:min(320px,90vw);pointer-events:none;background:#0f0b1f;color:#fff;border:1px solid #4a4078;border-radius:10px;padding:6px 10px;font:500 13px/1.35 Inter,sans-serif;box-shadow:0 10px 26px rgba(0,0,0,.35);opacity:0;transition:opacity .12s}
+.dica.on{opacity:1}.dica b{display:block;font-weight:700}.dica span{display:block;color:#d6cff0;margin-top:4px}.dica span:empty{display:none}
+.dica.explica{padding:10px 12px;border-color:#f6b21b}
+.dica .seta{position:absolute;left:var(--sx,50%);width:12px;height:12px;margin-left:-6px;background:inherit;border:inherit;border-width:0 1px 1px 0;transform:rotate(45deg);bottom:-7px}
+.dica.baixo .seta{bottom:auto;top:-7px;transform:rotate(225deg)}
 .ctl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;padding:14px max(2vw,16px)}
 .grp{border:1px solid #30284f;border-radius:14px;padding:8px 14px 14px;margin:0;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;background:#1b1534}
 .grp legend,.grp summary{padding:0 4px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--sink-muted)}
@@ -310,6 +341,7 @@ body.ready .loading{display:none}
   .player{grid-template-columns:minmax(0,1fr) auto;padding-top:14px}.pb-r{display:none}.pb-ctl{gap:0}#pb-shuffle,#pb-repeat{display:none}.pb-song .cover{width:44px;height:44px}
   .stage-wrap{height:min(60vh,460px)}input[type=range]{width:110px}.hud b{font-size:18px}.rep-top,.res,.rv,.conta-grid{grid-template-columns:minmax(0,1fr)}.drop{flex-wrap:wrap}.wt .r{display:none}}
 @media(max-width:600px){.hist thead{display:none}.hist tr{display:grid;padding-block:8px}.hist td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.hist td::before{content:attr(data-l);color:var(--muted)}}
+@media(max-width:720px){.ctl-bar{gap:10px;padding:10px 8px;margin:12px 8px}.cb-g{flex-wrap:wrap;justify-content:center}.cb-g+.cb-g{border-left:0;padding-left:4px}.cb-speed input{width:90px}.top-r .hd-ic small{display:none}.top-r .hd-ic{padding:0 8px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -335,7 +367,7 @@ body.ready .loading{display:none}
 <section id="sec-biblioteca" class="sec" tabindex="-1" aria-labelledby="pl-name">
   <div class="lib">
     <aside class="lib-side" aria-label="Playlists">
-      <button id="btn-add" class="primary wide"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg><span data-i18n="addScores">Anexar partituras</span></button>
+      <button id="btn-add" class="primary wide" data-explica="ex_add"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg><span data-i18n="addScores">Anexar partituras</span></button>
       <h2 class="side-h" data-i18n="playlists">Playlists</h2>
       <ul id="pl-list" class="pl-list"></ul>
       <button id="btn-newpl" class="ghost wide"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor"/></svg><span data-i18n="newPlaylist">Nova playlist</span></button>
@@ -357,8 +389,8 @@ body.ready .loading{display:none}
           <p id="pl-meta" class="muted"></p>
           <div class="row">
             <button id="pl-play" class="play-lg"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg><span data-i18n="play">Tocar</span></button>
-            <button id="pl-shuffle" class="ghost"><span data-i18n="shuffle">Aleatório</span></button>
-            <button id="pl-select" class="ghost" aria-pressed="false">Selecionar</button>
+            <button id="pl-shuffle" class="ic-l" data-i18n-title="shuffle" data-explica="ex_shuffle"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M17 3l4 4-4 4V8h-2.6l-8 8H3v-2h2.6l8-8H17zm0 10l4 4-4 4v-3h-3.4l-2.3-2.3 1.4-1.4 1.7 1.7H17zM3 6h3.4l2.3 2.3-1.4 1.4L5.6 8H3z" fill="currentColor"/></svg></button>
+            <button id="pl-select" class="ic-l" aria-pressed="false" aria-label="Selecionar" data-explica="ex_select"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 3h8v8H3zm2 2v4h4V5zm8-1h8v2h-8zm0 4h6v2h-6zM3 13h8v8H3zm6.3 2.3L6 18.6l-1.3-1.3-1.4 1.4L6 21.4l4.7-4.7zM13 14h8v2h-8zm0 4h6v2h-6z" fill="currentColor"/></svg></button>
             <button id="pl-more" class="ghost" aria-haspopup="menu" hidden><span data-i18n="plOptions">Opções da playlist</span></button>
           </div>
         </div>
@@ -379,7 +411,8 @@ body.ready .loading{display:none}
   <div class="prac-head">
     <div class="ph-song"><span id="ph-cover"></span><div><small data-i18n="nowPracticing">Praticando</small><h1 id="piece-title">–</h1><p id="piece-sub"></p></div></div>
     <div class="ph-sel">
-      <label class="sel"><span data-i18n="part">Parte</span><select id="part"></select></label>
+      <div class="trk-bar" id="trk-bar" role="group" aria-label="Tracks"></div>
+      <label class="sel" hidden><span data-i18n="part">Parte</span><select id="part"></select></label>
       <label class="sel"><span data-i18n="instrument">Instrumento</span><select id="inst"></select></label>
     </div>
   </div>
@@ -414,42 +447,42 @@ body.ready .loading{display:none}
       </section>
     </div>
   </div>
-  <div class="ctl-grid">
-    <fieldset class="grp">
-      <legend data-i18n="grpPlay">Tocar</legend>
-      <button id="btn-play" class="play" aria-label="Tocar"></button>
-      <button id="btn-restart" class="ic" data-i18n-title="restart"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/></svg></button>
-      <label class="ctl"><span data-i18n="tempo">Andamento</span><input type="range" id="speed" min="40" max="130" step="5" value="100"><b id="speed-v">100%</b></label>
-      <div class="seg" role="radiogroup" aria-label="Modo"><label><input type="radio" name="mode" value="real" checked><span data-i18n="realtime">Tempo real</span></label><label><input type="radio" name="mode" value="wait"><span data-i18n="waitMode">Espera</span></label></div>
-    </fieldset>
-    <fieldset class="grp">
-      <legend data-i18n="loop">Trecho</legend>
-      <span class="ctl"><span data-i18n="from">do compasso</span><select id="loop-a" aria-label="Compasso inicial"></select><span data-i18n="to">ao</span><select id="loop-b" aria-label="Compasso final"></select></span>
-      <label class="chk"><input type="checkbox" id="repeat"> <span data-i18n="repeatLoop">repetir em loop</span></label>
-    </fieldset>
-    <fieldset class="grp">
-      <legend data-i18n="input">Entrada</legend>
-      <label class="ctl"><span class="sr-only" data-i18n="input">Entrada</span><select id="in-select"><option value="sim" data-i18n="inSim">Aluno simulado (demonstração)</option><option value="keys" data-i18n="inKeys">Teclado do computador</option><option value="mic" data-i18n="inMic">Microfone</option><option value="midi" data-i18n="inMidi">Teclado MIDI</option></select></label>
-      <label class="ctl" id="lat-ctl"><span data-i18n="latency">Latência (ms)</span><input type="range" id="latency" min="0" max="300" step="10" value="120"><b id="latency-v">120</b></label>
-      <p id="keys-help" data-i18n="keysHelp"></p>
-    </fieldset>
-    <fieldset class="grp">
-      <legend data-i18n="grpView">Visual</legend>
-      <div class="seg" role="radiogroup" aria-label="Visual"><label><input type="radio" name="view" value="fall" checked><span data-i18n="fall">Fall notes</span></label><label><input type="radio" name="view" value="highway"><span data-i18n="highway">Pista por corda</span></label><label><input type="radio" name="view" value="staff"><span data-i18n="staff">Partitura</span></label></div>
-      <label class="ctl" id="staff-show-ctl" hidden><span data-i18n="staffShow">Pautas na partitura</span><select id="staff-show"><option value="all" data-i18n="staffAll">Todas as pautas</option><option value="part" data-i18n="staffPart">Só a parte escolhida</option><option value="voice" data-i18n="staffVoice">Só a voz que eu toco</option></select></label>
-      <label class="ctl"><span data-i18n="names">Nomes das notas</span><select id="names"><option value="solf">Dó Ré Mi</option><option value="en">C D E</option></select></label>
-    </fieldset>
-    <details class="grp">
-      <summary data-i18n="grpSound">Som e dificuldade</summary>
-      <div class="in">
-        <label class="chk"><input type="checkbox" id="guide" checked> <span data-i18n="guide">Ouvir a melodia</span></label>
-        <label class="chk"><input type="checkbox" id="accomp" checked> <span data-i18n="accomp">Acompanhamento</span></label>
-        <label class="chk"><input type="checkbox" id="metro" checked> <span data-i18n="metronome">Metrônomo</span></label>
-        <label class="ctl"><span data-i18n="level">Nível</span><select id="level"><option value="iniciante" data-i18n="beginner">Iniciante</option><option value="intermediario" data-i18n="intermediate">Intermediário</option><option value="avancado" data-i18n="advanced">Avançado</option></select></label>
-        <label class="ctl"><span data-i18n="transpose">Transpor (semitons)</span><input type="number" id="transpose" value="0" min="-24" max="24" style="width:76px"></label>
-        <label class="ctl"><span data-i18n="a4">Lá de referência (Hz)</span><input type="number" id="a4" value="440" min="415" max="466" style="width:84px"></label>
-      </div>
-    </details>
+  <div class="ctl-bar" role="toolbar" aria-label="Controles da prática">
+    <div class="cb-g">
+      <button id="btn-play" class="play" aria-label="Tocar" data-explica="ex_play"></button>
+      <button id="btn-restart" class="ic" data-i18n-title="restart" data-explica="ex_restart"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/></svg></button>
+      <label class="cb-speed" data-dica="tempo" data-explica="ex_speed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm4.2 4.4-5 4.2a1.6 1.6 0 1 0 2.2 2.2l4.2-5z" fill="currentColor"/></svg><span class="sr-only" data-i18n="tempo">Andamento</span><input type="range" id="speed" min="40" max="130" step="5" value="100"><b id="speed-v">100%</b></label>
+      <div class="seg icseg" role="radiogroup" aria-label="Modo"><label data-dica="realtime" data-explica="ex_real"><input type="radio" name="mode" value="real" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm-1 3v6l5 3 1-1.6-4-2.4V7z" fill="currentColor"/></svg><i class="sr-only" data-i18n="realtime">Tempo real</i></span></label><label data-dica="waitMode" data-explica="ex_wait"><input type="radio" name="mode" value="wait"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 2h12v2l-4.5 8L18 20v2H6v-2l4.5-8L6 4zm3 2 3 5.4L15 4z" fill="currentColor"/></svg><i class="sr-only" data-i18n="waitMode">Espera</i></span></label></div>
+    </div>
+    <div class="cb-g">
+      <div class="seg icseg" role="radiogroup" aria-label="Visual"><label data-dica="fall" data-explica="ex_fall"><input type="radio" name="view" value="fall" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 3h3v8H5zm5 4h3v8h-3zm5-2h3v6h-3zM3 19h18v2H3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="fall">Fall notes</i></span></label><label data-dica="highway" data-explica="ex_highway"><input type="radio" name="view" value="highway"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 3h2v18H4zm5 0h1.5v18H9zm4.5 0H15v18h-1.5zM18 3h2v18h-2z" fill="currentColor"/></svg><i class="sr-only" data-i18n="highway">Pista por corda</i></span></label><label data-dica="staff" data-explica="ex_staff"><input type="radio" name="view" value="staff"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 6h20v1H2zm0 4h20v1H2zm0 4h20v1H2zm0 4h20v1H2zM14 3v10.3A2.5 2.5 0 1 0 15.5 16V6H19V3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="staff">Partitura</i></span></label></div>
+    </div>
+    <div class="cb-g">
+      <label class="tg" data-dica="guide" data-explica="ex_guide"><input type="checkbox" id="guide" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9v7a2 2 0 0 0 2 2h3v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h3a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9z" fill="currentColor"/></svg><span class="sr-only" data-i18n="guide">Ouvir a melodia</span></label>
+      <label class="tg" data-dica="accomp" data-explica="ex_accomp"><input type="checkbox" id="accomp" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 4h18v16H3zm2 2v12h3.2v-5H7V6zm5.2 0v7H9.6v5h4.8v-5h-.6V6zm5.4 0v7h-1.2v5H19V6z" fill="currentColor"/></svg><span class="sr-only" data-i18n="accomp">Acompanhamento</span></label>
+      <label class="tg" data-dica="metronome" data-explica="ex_metro"><input type="checkbox" id="metro" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 2h4l5 20H5zm1.5 2L7.6 20h8.8l-.9-3.6-4.3-3.6 1-1.2 2.7 2.3L12.5 4z" fill="currentColor"/></svg><span class="sr-only" data-i18n="metronome">Metrônomo</span></label>
+    </div>
+    <div class="cb-g">
+      <div class="pop-w"><button class="ic" aria-expanded="false" aria-controls="pop-loop" data-i18n-title="loop" data-explica="ex_loop"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="currentColor"/></svg><em class="badge" id="loop-badge"></em></button>
+        <div class="pop" id="pop-loop" role="group" aria-label="Trecho" hidden>
+          <span class="ctl"><span data-i18n="from">do compasso</span><select id="loop-a" aria-label="Compasso inicial"></select><span data-i18n="to">ao</span><select id="loop-b" aria-label="Compasso final"></select></span>
+          <label class="chk"><input type="checkbox" id="repeat"> <span data-i18n="repeatLoop">repetir em loop</span></label>
+        </div></div>
+      <div class="pop-w"><button class="ic" aria-expanded="false" aria-controls="pop-in" data-i18n-title="input" data-explica="ex_input"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z" fill="currentColor"/></svg></button>
+        <div class="pop" id="pop-in" role="group" aria-label="Entrada" hidden>
+          <label class="ctl"><span data-i18n="input">Entrada</span><select id="in-select"><option value="sim" data-i18n="inSim">Aluno simulado (demonstração)</option><option value="keys" data-i18n="inKeys">Teclado do computador</option><option value="mic" data-i18n="inMic">Microfone</option><option value="midi" data-i18n="inMidi">Teclado MIDI</option></select></label>
+          <label class="ctl" id="lat-ctl"><span data-i18n="latency">Latência (ms)</span><input type="range" id="latency" min="0" max="300" step="10" value="120"><b id="latency-v">120</b></label>
+          <p id="keys-help" data-i18n="keysHelp"></p>
+        </div></div>
+      <div class="pop-w"><button class="ic" aria-expanded="false" aria-controls="pop-aj" data-i18n-title="settings" data-explica="ex_settings"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 5h10v2H3zm14-2h2v6h-2zm-4 2h2v2h-2zM3 11h4v2H3zm6-2h2v6H9zm4 2h8v2h-8zM3 17h12v2H3zm16-2h2v6h-2zm-2 2h2v2h-2z" fill="currentColor"/></svg></button>
+        <div class="pop" id="pop-aj" role="group" aria-label="Ajustes" hidden>
+          <label class="ctl"><span data-i18n="level">Nível</span><select id="level"><option value="iniciante" data-i18n="beginner">Iniciante</option><option value="intermediario" data-i18n="intermediate">Intermediário</option><option value="avancado" data-i18n="advanced">Avançado</option></select></label>
+          <label class="ctl" id="staff-show-ctl" hidden><span data-i18n="staffShow">Pautas na partitura</span><select id="staff-show"><option value="all" data-i18n="staffAll">Todas as pautas</option><option value="part" data-i18n="staffPart">Só a parte escolhida</option><option value="voice" data-i18n="staffVoice">Só a voz que eu toco</option></select></label>
+          <label class="ctl"><span data-i18n="names">Nomes das notas</span><select id="names"><option value="solf">Dó Ré Mi</option><option value="en">C D E</option></select></label>
+          <label class="ctl"><span data-i18n="transpose">Transpor (semitons)</span><input type="number" id="transpose" value="0" min="-24" max="24" style="width:76px"></label>
+          <label class="ctl"><span data-i18n="a4">Lá de referência (Hz)</span><input type="number" id="a4" value="440" min="415" max="466" style="width:84px"></label>
+        </div></div>
+    </div>
   </div>
   <div class="prac-extra">
     <section class="card" aria-labelledby="h-study">
@@ -478,7 +511,9 @@ body.ready .loading{display:none}
     <div class="how">
       <div><h3>1. Anexe as partituras</h3><p>Na Biblioteca, solte um PDF (pode ser uma coletânea com várias músicas), fotos, MusicXML ou MIDI. A leitura começa sozinha: cada título encontrado vira uma música na lista, com as páginas de onde veio.</p></div>
       <div><h3>2. Ouça como numa playlist</h3><p>Toque a lista inteira, em ordem ou aleatória, ou monte playlists para um recital ou uma aula. O player fica sempre embaixo, em qualquer seção.</p></div>
-      <div><h3>3. Pratique com correção</h3><p>Em Praticar, escolha instrumento e trecho. Microfone (no próprio aparelho), teclado MIDI ou o teclado do computador: nota, afinação em cents e atraso em ms, com o dedilhado em 3D.</p></div>
+      <div><h3>3. Pratique com correção</h3><p>Em Praticar, escolha a track, o instrumento e o trecho (passe o mouse sobre cada ícone para ver o que ele faz). Microfone (no próprio aparelho), teclado MIDI ou o teclado do computador: nota, afinação em cents e atraso em ms, com o dedilhado em 3D.</p></div>
+      <div><h3>Tracks: melodia e harmonia juntas</h3><p>Anexe juntos os arquivos da mesma música (a melodia numa foto e a harmonia em outra, ou o livro do canto e o do piano) e escolha "Mesma música". Em Praticar, escolha no alto a track que você vai tocar; as outras acompanham e cada uma pode ser silenciada.</p></div>
+      <div><h3>Créditos de uso (tm3d)</h3><p>Toda conta começa com 100 tm3d. Leituras por IA, arquivos guardados e práticas consomem um pouco; o saldo e as estrelas ficam no alto da tela e o detalhe em Conta. Se algo der errado, a notificação traz um código (ex.: E00042) para informar ao suporte.</p></div>
       <div><h3>4. Revise quando precisar</h3><p>Se a IA errar uma nota, abra "Revisar transcrição" no menu ⋯ da música: as páginas do original ficam ao lado do texto para conferir compasso por compasso.</p></div>
     </div>
     <h2>Atalhos de teclado</h2>
@@ -494,7 +529,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.9.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.10.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>
@@ -506,7 +541,7 @@ body.ready .loading{display:none}
     <button id="pb-next" class="pb-ic" data-i18n-title="nextSong"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5l9.5 7L5 19z" fill="currentColor"/></svg></button>
     <button id="pb-repeat" class="pb-ic" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="currentColor"/></svg><span class="one" hidden>1</span></button>
   </div>
-  <div class="pb-r"><span id="pb-mode" class="pb-mode" hidden></span><span class="pb-time"><span id="pb-cur">0:00</span> / <span id="pb-dur">0:00</span></span><button id="pb-practice" class="primary" data-i18n="practiceThis">Praticar</button></div>
+  <div class="pb-r"><span id="pb-mode" class="pb-mode" hidden></span><span class="pb-time"><span id="pb-cur">0:00</span> / <span id="pb-dur">0:00</span></span><button id="pb-practice" class="primary" data-i18n="practiceThis" data-explica="ex_practiceThis">Praticar</button></div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="announcer" class="sr-only" aria-live="polite"></div>

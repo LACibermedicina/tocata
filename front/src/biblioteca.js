@@ -112,7 +112,7 @@ export function createLibraryUI(app) {
   // ---------- seleção múltipla ----------
   function renderSel() {
     const bar = $('#selbar'); if (!bar) return;
-    $('#pl-select').textContent = L.selecting ? t('selectDone') : t('select');
+    $('#pl-select').setAttribute('aria-label', L.selecting ? t('selectDone') : t('select'));
     $('#pl-select').setAttribute('aria-pressed', String(L.selecting));
     bar.hidden = !L.selecting;
     if (!L.selecting) return;
@@ -230,7 +230,7 @@ export function createLibraryUI(app) {
     $('#jobs').innerHTML = [...L.jobs.values()].map(j => {
       const icon = j.state === 'err' ? ICON.err : j.state === 'ok' ? ICON.ok : '<span class="spin" aria-hidden="true"></span>';
       const bar = j.state === 'run' ? `<div class="prog${j.prog == null ? ' ind' : ''}" role="progressbar" aria-label="${esc(t('transcribing', { f: j.name }))}"${j.prog != null ? ` aria-valuenow="${Math.round(j.prog * 100)}" aria-valuemin="0" aria-valuemax="100"` : ''}><i style="width:${j.prog == null ? 35 : Math.round(j.prog * 100)}%"></i></div>` : '';
-      const acts = j.state === 'err' ? `${j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.file ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t('dismiss'))}</button>` : '';
+      const acts = j.state === 'err' ? `${j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.file || j.files ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t('dismiss'))}</button>` : '';
       return `<li class="job ${j.state}">${icon}<div><b>${esc(t('transcribing', { f: j.name }))}</b><small>${esc(j.msg || '')}</small>${bar}</div><div class="row">${acts}</div></li>`;
     }).join('');
   }
@@ -354,7 +354,37 @@ export function createLibraryUI(app) {
     const p = await provider();
     $('#omr-note').textContent = p ? (p.kind === 'server' ? t('aiServer') : t('aiArtifact')) : t('noAI');
   }
-  function importFiles(files) { for (const f of files) importFile(f); }
+  // vários PDFs/fotos de uma vez: podem ser partes da mesma música (melodia, harmonia…) → um projeto só no servidor
+  const ehOMR = f => /\.(pdf|png|jpe?g|webp)$/i.test(f.name) || f.type === 'application/pdf' || String(f.type).startsWith('image/');
+  async function importFiles(files) {
+    files = [...files];
+    const omr = files.filter(ehOMR);
+    if (omr.length >= 2 && L.lib.kind === 'server' && (await provider())?.kind === 'server') {
+      const junto = await escolhaProjeto(omr);
+      if (junto === null) return;
+      if (junto) { importProject(omr); files = files.filter(f => !omr.includes(f)); }
+    }
+    for (const f of files) importFile(f);
+  }
+  function escolhaProjeto(files) {
+    return new Promise(ok => {
+      const m = modal(`<h2>${esc(t('sameSongQ', { n: files.length }))}</h2><p class="muted">${esc(t('sameSongHelp'))}</p><ul class="lista">${files.map(f => `<li>${esc(f.name)}</li>`).join('')}</ul>
+        <div class="acts"><button class="ghost" data-x="c">${esc(t('cancel'))}</button><button class="ghost" data-x="0">${esc(t('sameSongNo'))}</button><button class="primary" data-x="1" autofocus>${esc(t('sameSongYes'))}</button></div>`);
+      m.box.addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) { m.close(); ok(b.dataset.x === 'c' ? null : b.dataset.x === '1'); } });
+    });
+  }
+  async function importProject(files) {
+    const key = 'p' + (++L.seq) + Date.now().toString(36);
+    const job = { key, name: t('projectFiles', { n: files.length }), state: 'run', msg: t('queued', { n: 1 }), prog: null, files, projeto: true };
+    L.jobs.set(key, job); renderJobs();
+    const tok = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join('');
+    try {
+      let primeiro = null;
+      for (const [i, f] of files.entries()) { const r = await L.lib.startImport(f, { projeto: tok, total: files.length, ordem: i }); primeiro ??= r.id; }
+      job.serverId = primeiro;
+      return pollServer(job, Date.now());
+    } catch (e) { job.state = 'err'; job.msg = t('importFailed', { e: e.message || String(e) }); renderJobs(); }
+  }
   async function importFile(file) {
     const key = 'j' + (++L.seq) + Date.now().toString(36);
     const job = { key, name: file.name, state: 'run', msg: '', prog: null, file };
@@ -410,8 +440,9 @@ export function createLibraryUI(app) {
         await refresh();
         return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
       }
-      if (st.status === 'erro') { job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); renderJobs(); return; }
+      if (st.status === 'erro') { app.avisos?.(); job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); renderJobs(); return; }
       const pg = /^(\d+)\/(\d+)$/.exec(st.progresso || '');
+      if (st.projeto) { job.msg = t('projectWaiting', { a: pg?.[1] ?? 0, b: pg?.[2] ?? st.projeto.partes.length }) + ` · ${fmt((Date.now() - t0) / 1000)}`; job.prog = pg && +pg[2] ? Math.max(0.05, +pg[1] / +pg[2]) : null; renderJobs(); await sleep(2500); continue; }
       job.msg = st.status === 'na_fila' && st.posicao_na_fila > 1 ? t('queued', { n: st.posicao_na_fila })
         : pg ? t('serverReadingPages', { a: pg[1], b: pg[2], s: fmt((Date.now() - t0) / 1000) }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) });
       job.prog = pg && +pg[2] ? +pg[1] / +pg[2] : null; renderJobs();
@@ -420,6 +451,7 @@ export function createLibraryUI(app) {
   }
   async function done(job, added, aviso) {
     L.jobs.delete(job.key);
+    app.avisos?.();
     if (L.lib.kind === 'local' || !job.serverId) await refresh(); else renderAll();
     if (L.view !== 'all') { L.view = 'all'; L.q = ''; $('#q').value = ''; }
     renderSide(); renderHead(); renderTracks(added.map(s => s.id)); renderJobs();
@@ -892,7 +924,7 @@ export function createLibraryUI(app) {
       const b = e.target.closest('[data-job]'); if (!b) return;
       const job = L.jobs.get(b.dataset.job); if (!job) return;
       if (b.dataset.a === 'dismiss') { L.jobs.delete(job.key); renderJobs(); }
-      if (b.dataset.a === 'retry') { L.jobs.delete(job.key); renderJobs(); importFile(job.file); }
+      if (b.dataset.a === 'retry') { L.jobs.delete(job.key); renderJobs(); if (job.files) importProject(job.files); else importFile(job.file); }
       if (b.dataset.a === 'manual') openManual(job);
     });
     // player

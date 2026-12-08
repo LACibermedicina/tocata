@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   CREATE INDEX IF NOT EXISTS ix_sessoes_u ON sessoes(usuario_id);
   CREATE INDEX IF NOT EXISTS ix_cred_u ON credenciais_temp(usuario_id);
   CREATE INDEX IF NOT EXISTS ix_aud_u ON auditoria(usuario_id, id);`);
+  // v0.10: créditos tm3d por usuário, projetos de importação (vários arquivos, uma música), log de erros e notificações
+  add('usuarios', [['creditos', 'REAL NOT NULL DEFAULT 100'], ['creditos_usados', 'REAL NOT NULL DEFAULT 0'], ['promocional', 'INTEGER NOT NULL DEFAULT 0'], ['renovacoes', 'INTEGER NOT NULL DEFAULT 0'], ['codigo_teste', 'TEXT']]);
+  add('importacoes', [['projeto', 'TEXT'], ['projeto_total', 'INTEGER'], ['projeto_ordem', 'INTEGER'], ['resultado', 'TEXT'], ['cobrado', 'INTEGER NOT NULL DEFAULT 0']]);
+  db.exec(`CREATE TABLE IF NOT EXISTS erros(id INTEGER PRIMARY KEY, quando TEXT NOT NULL, usuario_id INTEGER, rota TEXT, status INTEGER, mensagem TEXT NOT NULL, detalhe TEXT, resolvido_em TEXT, resolvido_por INTEGER);
+  CREATE TABLE IF NOT EXISTS notificacoes(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, quando TEXT NOT NULL, tipo TEXT NOT NULL, texto TEXT NOT NULL, codigo TEXT, lida_em TEXT);
+  CREATE INDEX IF NOT EXISTS ix_not_u ON notificacoes(usuario_id, id);
+  CREATE TABLE IF NOT EXISTS consumo(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, quando TEXT NOT NULL, recurso TEXT NOT NULL, quantidade REAL NOT NULL, custo REAL NOT NULL, detalhe TEXT);
+  CREATE INDEX IF NOT EXISTS ix_consumo_u ON consumo(usuario_id, id);
+  CREATE INDEX IF NOT EXISTS ix_imp_proj ON importacoes(projeto);
+  CREATE TABLE IF NOT EXISTS codigos_teste(codigo TEXT PRIMARY KEY, criado_por INTEGER, criado_em TEXT NOT NULL, usos INTEGER NOT NULL DEFAULT 0, max_usos INTEGER, ativo INTEGER NOT NULL DEFAULT 1);`);
 }
 // núcleo musical compartilhado com o navegador (ES module)
 const musica = import('./lib/music.mjs');
@@ -94,6 +104,66 @@ function conferirSenha(senha, guardada) {
   return crypto.timingSafeEqual(h, Buffer.from(hHex, 'hex'));
 }
 function auditar(uid, acao, detalhe, ip) { db.prepare('INSERT INTO auditoria(quando,usuario_id,acao,detalhe,ip) VALUES(?,?,?,?,?)').run(agora(), uid ?? null, acao, detalhe ?? null, ip ?? null); }
+
+// ---------- notificações e log de erros ----------
+// O usuário nunca vê detalhes do sistema (provedor de IA, chaves, pilha de chamadas): só o código do erro (E00042).
+// O detalhe fica no log de erros, que o administrador consulta pelo código; usuário e administradores são notificados.
+function notificar(uid, tipo, texto, codigo = null) {
+  if (!uid) return;
+  db.prepare('INSERT INTO notificacoes(usuario_id,quando,tipo,texto,codigo) VALUES(?,?,?,?,?)').run(uid, agora(), tipo, String(texto).slice(0, 300), codigo);
+  db.prepare('DELETE FROM notificacoes WHERE usuario_id=? AND id NOT IN (SELECT id FROM notificacoes WHERE usuario_id=? ORDER BY id DESC LIMIT 200)').run(uid, uid);
+}
+const codigoErro = id => 'E' + String(id).padStart(5, '0');
+const idDoCodigo = c => (/^E?0*(\d{1,9})$/i.exec(String(c || '').trim()) || [])[1];
+function registrarErro({ uid = null, rota = null, status = 500, mensagem, detalhe = null, avisar = true }) {
+  const r = db.prepare('INSERT INTO erros(quando,usuario_id,rota,status,mensagem,detalhe) VALUES(?,?,?,?,?,?)')
+    .run(agora(), uid ?? null, rota ? String(rota).slice(0, 200) : null, status, String(mensagem || 'erro').slice(0, 500), detalhe ? String(detalhe).slice(0, 8000) : null);
+  const codigo = codigoErro(Number(r.lastInsertRowid));
+  console.error(`[erro ${codigo}]`, rota || '', mensagem, detalhe ? '— ' + String(detalhe).split('\n')[0].slice(0, 300) : '');
+  if (avisar) {
+    if (uid) notificar(uid, 'erro', `Não foi possível concluir uma operação. Código do erro: ${codigo}.`, codigo);
+    for (const a of db.prepare("SELECT id FROM usuarios WHERE papel IN ('admin','root') AND ativo=1").all()) if (a.id !== uid) notificar(a.id, 'erro_admin', `Erro ${codigo} registrado.`, codigo);
+  }
+  return codigo;
+}
+const msgErro = codigo => `Não foi possível concluir agora. Código do erro: ${codigo}.`;
+
+// ---------- créditos de uso (tm3d) ----------
+// Cada usuário começa com 100 tm3d. O custo de cada recurso é uma média do que ele consome (chave de API de IA,
+// processamento e disco do servidor); TM3D_CUSTOS (JSON) ajusta os valores. Usuário promocional (código de teste no
+// cadastro) ganha mais 100 cada vez que o saldo acaba; cada 100 tm3d usados vale uma estrela.
+const CREDITO_INICIAL = 100;
+const CUSTOS = (() => { const base = { ia_pagina: 0.2, armazenamento_mb: 0.05, pratica: 0.01, partitura: 0.02 }; try { return { ...base, ...JSON.parse(env('TM3D_CUSTOS') || '{}') }; } catch (e) { return base; } })();
+const RECURSOS = { ia_pagina: 'Páginas lidas por IA', armazenamento_mb: 'Arquivos guardados (MB)', pratica: 'Sessões de prática', partitura: 'Partituras criadas ou editadas' };
+const r3 = x => Math.round(x * 1000) / 1000;
+function debitar(uid, recurso, qtd = 1, detalhe = null) {
+  const custo = r3((CUSTOS[recurso] ?? 0) * qtd);
+  if (!uid || !(custo > 0)) return 0;
+  const antes = db.prepare('SELECT creditos FROM usuarios WHERE id=?').get(uid);
+  if (!antes) return 0;
+  db.prepare('INSERT INTO consumo(usuario_id,quando,recurso,quantidade,custo,detalhe) VALUES(?,?,?,?,?,?)').run(uid, agora(), recurso, r3(qtd), custo, detalhe ? String(detalhe).slice(0, 120) : null);
+  db.prepare('UPDATE usuarios SET creditos=creditos-?, creditos_usados=creditos_usados+? WHERE id=?').run(custo, custo, uid);
+  const u = db.prepare('SELECT creditos, creditos_usados, promocional FROM usuarios WHERE id=?').get(uid);
+  if (Math.floor(u.creditos_usados / 100) > Math.floor((u.creditos_usados - custo) / 100)) notificar(uid, 'estrela', `Mais uma estrela: ${Math.floor(u.creditos_usados / 100) * 100} tm3d usados.`);
+  if (u.promocional && u.creditos <= 0) {
+    const n = Math.max(1, Math.ceil(-u.creditos / CREDITO_INICIAL + 1e-9));
+    db.prepare('UPDATE usuarios SET creditos=creditos+?, renovacoes=renovacoes+? WHERE id=?').run(n * CREDITO_INICIAL, n, uid);
+    notificar(uid, 'creditos', `Créditos renovados: mais ${n * CREDITO_INICIAL} tm3d.`);
+  } else if (!u.promocional && antes.creditos > 0 && u.creditos <= 0) notificar(uid, 'creditos', 'Seus créditos tm3d acabaram. Peça uma recarga ao administrador.');
+  else if (!u.promocional && antes.creditos > 10 && u.creditos <= 10) notificar(uid, 'creditos', `Restam ${u.creditos.toFixed(1)} tm3d de crédito.`);
+  return custo;
+}
+// administradores não ficam bloqueados; os demais precisam de saldo (o promocional sempre tem)
+const temCredito = u => exige(u, 'admin') || !!u.promocional || u.creditos > 0;
+const SEM_CREDITO = 'Seus créditos tm3d acabaram. Peça uma recarga ao administrador.';
+const paginasDoPDF = buf => Math.max(1, (buf.toString('latin1').match(/\/Type\s*\/Page(?![s\w])/g) || []).length);
+function codigoTesteValido(c) {
+  const cod = limpa(c, 40).toUpperCase();
+  if (!cod) return null;
+  if (String(env('TM3D_CODIGOS') || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean).includes(cod)) return cod;
+  const r = db.prepare('SELECT * FROM codigos_teste WHERE codigo=? AND ativo=1').get(cod);
+  return r && (r.max_usos == null || r.usos < r.max_usos) ? cod : null;
+}
 
 // root inicial
 (function garantirRoot() {
@@ -154,7 +224,8 @@ function usuarioDe(req) {
   if (!s.sessao_uso || Date.now() - Date.parse(s.sessao_uso) > 300e3) db.prepare('UPDATE sessoes SET ultimo_uso=? WHERE token_hash=?').run(agora(), s.sessao_hash);
   return s;
 }
-const publico = u => u && ({ id: u.id, usuario: u.usuario, email: u.email, nome: u.nome, papel: u.papel, trocar_senha: !!u.trocar_senha, senha_minima: MINIMO[u.papel] || 8 });
+const publico = u => u && ({ id: u.id, usuario: u.usuario, email: u.email, nome: u.nome, papel: u.papel, trocar_senha: !!u.trocar_senha, senha_minima: MINIMO[u.papel] || 8,
+  creditos: { saldo: r3(u.creditos ?? CREDITO_INICIAL), usados: r3(u.creditos_usados || 0), promocional: !!u.promocional, estrelas: Math.floor((u.creditos_usados || 0) / 100), ilimitado: PODE[u.papel] >= 3 } });
 const sessaoId = hash => String(hash).slice(0, 16); // identificador público da sessão (prefixo do hash, não o token)
 const pendente = u => !String(u.senha).startsWith('scrypt$'); // convite ainda não aceito: sem senha definida
 const bloqueado = u => !!u.bloqueado_ate && u.bloqueado_ate > agora();
@@ -201,6 +272,7 @@ function excluirConta(uid) {
   for (const pt of db.prepare('SELECT id FROM partituras WHERE dono_id=?').all(uid)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
   db.prepare('DELETE FROM usuarios WHERE id=?').run(uid); // cascata: sessões, links, partituras, práticas, playlists, importações, turmas, vínculos
   db.prepare('UPDATE auditoria SET ip=NULL WHERE usuario_id=?').run(uid);
+  db.prepare('UPDATE erros SET usuario_id=NULL WHERE usuario_id=?').run(uid);
 }
 function podeVerPartitura(u, p) {
   if (!p) return false;
@@ -218,7 +290,10 @@ function dadosDoUsuario(uid) {
     importacoes: db.prepare('SELECT id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em FROM importacoes WHERE dono_id=?').all(uid),
     turmas_como_professor: db.prepare('SELECT id,nome,criado_em FROM turmas WHERE professor_id=?').all(uid),
     turmas_como_aluno: db.prepare('SELECT t.id,t.nome FROM turma_alunos ta JOIN turmas t ON t.id=ta.turma_id WHERE ta.aluno_id=?').all(uid),
-    registros_de_acesso: db.prepare('SELECT quando,acao FROM auditoria WHERE usuario_id=? ORDER BY id DESC LIMIT 200').all(uid)
+    registros_de_acesso: db.prepare('SELECT quando,acao FROM auditoria WHERE usuario_id=? ORDER BY id DESC LIMIT 200').all(uid),
+    creditos: db.prepare('SELECT creditos,creditos_usados,promocional,renovacoes FROM usuarios WHERE id=?').get(uid),
+    consumo: db.prepare('SELECT quando,recurso,quantidade,custo,detalhe FROM consumo WHERE usuario_id=? ORDER BY id DESC LIMIT 1000').all(uid),
+    notificacoes: db.prepare('SELECT quando,tipo,texto,codigo,lida_em FROM notificacoes WHERE usuario_id=? ORDER BY id DESC').all(uid)
   };
 }
 
@@ -262,9 +337,12 @@ rota('POST', '/api/auth/cadastro', async (req, res, { ip }) => {
   const fraca = validarSenha(senha, { papel: 'aluno', nome, email });
   if (fraca) return erro(res, 400, fraca);
   if (db.prepare('SELECT 1 FROM usuarios WHERE email=?').get(email)) return erro(res, 409, 'Já existe uma conta com este e-mail.');
-  const r = db.prepare("INSERT INTO usuarios(email,nome,senha,papel,criado_em,consentimento_em,consentimento_versao,senha_trocada_em) VALUES(?,?,?,'aluno',?,?,?,?)").run(email, nome, hashSenha(senha), agora(), agora(), CONSENT_VERSION, agora());
+  const codigo = limpa(b.codigo, 40) ? codigoTesteValido(b.codigo) : null;
+  if (limpa(b.codigo, 40) && !codigo) return erro(res, 400, 'Código de teste inválido ou esgotado.');
+  const r = db.prepare("INSERT INTO usuarios(email,nome,senha,papel,criado_em,consentimento_em,consentimento_versao,senha_trocada_em,promocional,codigo_teste) VALUES(?,?,?,'aluno',?,?,?,?,?,?)").run(email, nome, hashSenha(senha), agora(), agora(), CONSENT_VERSION, agora(), codigo ? 1 : 0, codigo);
+  if (codigo) db.prepare('UPDATE codigos_teste SET usos=usos+1 WHERE codigo=?').run(codigo);
   const u = db.prepare('SELECT * FROM usuarios WHERE id=?').get(r.lastInsertRowid);
-  auditar(u.id, 'cadastro', 'consentimento ' + CONSENT_VERSION, ip);
+  auditar(u.id, 'cadastro', 'consentimento ' + CONSENT_VERSION + (codigo ? ', código de teste ' + codigo : ''), ip);
   json(res, 201, { usuario: publico(u) }, { 'Set-Cookie': iniciarSessao(req, u, ip) });
 });
 rota('POST', '/api/auth/login', async (req, res, { ip }) => {
@@ -339,10 +417,13 @@ rota('POST', '/api/auth/link/usar', async (req, res, { ip }) => {
 });
 
 // leitura de partitura (OMR)
-rota('GET', '/api/omr/status', (req, res, { u }) => { const m = motoresOMR(); json(res, 200, { ok: !!u && m.length > 0, engines: m, entrar: !u }); });
+// quais provedores de IA estão configurados é informação do sistema: só o administrador vê
+rota('GET', '/api/omr/status', (req, res, { u }) => { const m = motoresOMR(); json(res, 200, { ok: !!u && m.length > 0, entrar: !u, ...(exige(u, 'admin') ? { engines: m } : {}) }); });
+const semLeitura = (res, u, rota) => erro(res, 503, msgErro(registrarErro({ uid: u.id, rota, status: 503, mensagem: 'leitura por IA indisponível: nenhum provedor configurado (GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…)' })));
 rota('POST', '/api/omr', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
-  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (defina a chave de um provedor: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…).');
+  if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/omr');
+  if (!temCredito(u)) return erro(res, 402, SEM_CREDITO);
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
   const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
   if (!/^(application\/pdf|image\/(png|jpeg|webp))$/.test(tipo)) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
@@ -352,10 +433,11 @@ rota('POST', '/api/omr', async (req, res, { u, ip }) => {
   try {
     const r = await lerPartitura(dados, tipo, { validar: temPartitura });
     auditar(u.id, 'omr', `${tipo} ${dados.length}B ${r.motor}`, ip);
+    debitar(u.id, 'ia_pagina', tipo === 'application/pdf' ? paginasDoPDF(dados) : 1, nome);
     await musica;
     const pecas = r.formato === 'musicxml' ? [] : M.splitPieces(r.texto, { fallbackTitle: nome.replace(/\.[a-z0-9]+$/i, '') });
     json(res, 200, { texto: r.texto, formato: r.formato, motor: r.motor, arquivo: nome, pecas, truncado: !!r.truncado });
-  } catch (e) { console.error('[omr]', e.message); erro(res, 502, 'A leitura falhou: ' + e.message); }
+  } catch (e) { erro(res, 502, msgErro(registrarErro({ uid: u.id, rota: 'POST /api/omr', status: 502, mensagem: 'leitura por IA falhou: ' + nome, detalhe: e.message }))); }
 });
 
 // partituras
@@ -379,6 +461,7 @@ rota('POST', '/api/partituras', async (req, res, { u, ip }) => {
   const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .run(u.id, titulo, limpa(b.compositor ?? a.compositor, 160), texto, limpa(b.origem, 120), agora(), agora(), limpa(b.paginas ?? a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, b.verificada === false ? 0 : null);
   auditar(u.id, 'partitura_criada', String(r.lastInsertRowid), ip);
+  debitar(u.id, 'partitura', 1, titulo);
   json(res, 201, { id: Number(r.lastInsertRowid), titulo, resumo: a.resumo, revisar: a.revisar });
 });
 rota('GET', '/api/partituras/:id', (req, res, { u, p }) => {
@@ -432,6 +515,7 @@ rota('PUT', '/api/partituras/:id', async (req, res, { u, p }) => {
   if (b.verificada != null) { db.prepare('UPDATE partituras SET verificada=?, verificada_em=? WHERE id=?').run(b.verificada ? 1 : 0, b.verificada ? agora() : null, pt.id); auditar(u.id, b.verificada ? 'transcricao_verificada' : 'transcricao_desverificada', String(pt.id), null); }
   db.prepare('UPDATE partituras SET titulo=?, compositor=?, texto=?, paginas=?, resumo=?, revisar=?, atualizado_em=?, etiquetas=? WHERE id=?')
     .run(titulo, limpa(b.compositor ?? (b.texto != null ? a.compositor : pt.compositor), 160), texto, limpa(a.paginas ?? pt.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, agora(), etq.length ? JSON.stringify(etq) : null, pt.id);
+  if (b.texto != null && texto !== pt.texto) debitar(u.id, 'partitura', 1, titulo);
   const v = db.prepare('SELECT verificada, verificada_em FROM partituras WHERE id=?').get(pt.id);
   json(res, 200, { ok: true, titulo, resumo: a.resumo, revisar: a.revisar, etiquetas: etq, verificada: v.verificada, verificada_em: v.verificada_em });
 });
@@ -470,63 +554,110 @@ async function processar(id) {
   if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
   db.prepare("UPDATE importacoes SET status='lendo', erro=NULL WHERE id=?").run(id);
   let estado = null; try { estado = imp.parcial ? JSON.parse(imp.parcial) : null; } catch (e) { /* recomeça */ }
+  // créditos: cada página lida pela IA é debitada uma vez (a retomada depois de um reinício não cobra de novo)
+  let cobrado = imp.cobrado || 0;
+  const cobrar = feitas => { if (feitas > cobrado) { debitar(imp.dono_id, 'ia_pagina', feitas - cobrado, imp.arquivo); cobrado = feitas; db.prepare('UPDATE importacoes SET cobrado=? WHERE id=?').run(cobrado, id); } };
   try {
-    const buf = fs.readFileSync(arquivoDe(imp));
-    const r = await lerEmLotes(buf, imp.tipo, {
-      validar: temPartitura, estado,
-      aoSalvar: st => db.prepare('UPDATE importacoes SET parcial=? WHERE id=?').run(JSON.stringify(st), id),
-      aoProgresso: ({ feitas, total }) => db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id)
-    });
+    let r;
+    if (imp.projeto && imp.resultado) r = JSON.parse(imp.resultado); // parte de projeto já lida, esperando as outras
+    else {
+      const buf = fs.readFileSync(arquivoDe(imp));
+      r = await lerEmLotes(buf, imp.tipo, {
+        validar: temPartitura, estado,
+        aoSalvar: st => db.prepare('UPDATE importacoes SET parcial=? WHERE id=?').run(JSON.stringify(st), id),
+        aoProgresso: ({ feitas, total }) => { db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id); cobrar(feitas); }
+      });
+      if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
+      cobrar(r.paginas || 1);
+    }
     await musica;
-    if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
+    if (imp.projeto) {
+      // projeto: vários arquivos (melodia, harmonia…) formam as mesmas músicas; junta quando todos terminarem
+      db.prepare("UPDATE importacoes SET resultado=?, parcial=NULL, progresso='aguardando' WHERE id=?").run(JSON.stringify({ texto: r.texto, formato: r.formato, motor: r.motor, truncado: !!r.truncado, falhas: r.falhas || [] }), id);
+      return fecharProjeto(imp.projeto);
+    }
     const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
     const pecas = r.formato === 'musicxml' ? [{ title: base, text: r.texto, pages: '' }] : M.splitPieces(r.texto, { fallbackTitle: base });
-    if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
-    const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
-    let n = 0, cabe = 0;
-    db.exec('BEGIN');
-    try {
-      // reler o arquivo substitui as músicas da leitura anterior (só depois de a nova leitura dar certo)
-      for (const pt of db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(id)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
-      db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(id);
-      cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
-      pecas.slice(0, cabe).forEach((pc, i) => {
-        const a = analisar(pc.text);
-        if (!a.temNotas) return;
-        const revisar = a.revisar + (r.truncado && i === pecas.length - 1 ? 1 : 0);
-        ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.arquivo, 120), agora(), agora(), id, limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
-        n++;
-      });
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
-    if (!n) throw new Error('nenhuma nota encontrada no arquivo');
-    const aviso = [r.truncado ? 'Alguma resposta da IA foi cortada por tamanho: confira as músicas marcadas para revisar.' : '', pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : '',
-      r.falhas?.length ? `Páginas não lidas: ${r.falhas.join(', ')} (use "Ler de novo o arquivo" quando os provedores de IA estiverem disponíveis).` : ''].filter(Boolean).join(' ') || null;
-    db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL WHERE id=?").run(n, aviso, agora(), id);
-    auditar(imp.dono_id, 'importacao_concluida', `${id}: ${n} música(s), ${r.motor}`, null);
+    gravarMusicas(imp, [id], pecas, r);
   } catch (e) {
-    console.error('[importacao]', id, e.message);
-    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(limpa(e.message, 300), agora(), id);
+    const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 500, mensagem: `importação falhou: ${imp.arquivo}`, detalhe: e.stack || e.message });
+    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(`Código do erro: ${codigo}`, agora(), id);
+    if (imp.projeto) fecharProjeto(imp.projeto);
+  }
+}
+// grava as músicas lidas (substitui as da leitura anterior do mesmo arquivo/projeto) e fecha as importações
+function gravarMusicas(imp, ids, pecas, r) {
+  if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
+  const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
+  const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
+  let n = 0, cabe = 0;
+  db.exec('BEGIN');
+  try {
+    for (const x of ids) {
+      for (const pt of db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(x)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
+      db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(x);
+    }
+    cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
+    pecas.slice(0, cabe).forEach((pc, i) => {
+      const a = analisar(pc.text);
+      if (!a.temNotas) return;
+      const revisar = a.revisar + (r.truncado && i === pecas.length - 1 ? 1 : 0);
+      ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.origem || imp.arquivo, 120), agora(), agora(), ids[0], limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
+      n++;
+    });
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  if (!n) throw new Error('nenhuma nota encontrada no arquivo');
+  // o que deu errado na leitura vai para o log de erros; o usuário vê só o código
+  const det = [r.truncado ? 'resposta da IA cortada por tamanho' : '', r.falhas?.length ? `páginas não lidas: ${r.falhas.join(', ')}` : ''].filter(Boolean).join('; ');
+  const codigo = det ? registrarErro({ uid: imp.dono_id, rota: `importação ${ids.join(',')}`, status: 206, mensagem: `leitura incompleta: ${imp.arquivo}`, detalhe: `${det} (motor: ${r.motor || '?'})` }) : null;
+  const aviso = [r.falhas?.length ? `Algumas páginas não foram lidas (${r.falhas.join(', ')}): use "Ler de novo o arquivo" mais tarde.` : '', r.truncado ? 'Algumas músicas podem estar incompletas: confira as marcadas para revisar.' : '',
+    pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : '', codigo ? `Código: ${codigo}.` : ''].filter(Boolean).join(' ') || null;
+  ids.forEach((x, k) => db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL, progresso=NULL WHERE id=? AND status<>'erro'").run(k ? 0 : n, aviso, agora(), x));
+  auditar(imp.dono_id, 'importacao_concluida', `${ids.join(',')}: ${n} música(s), ${r.motor}`, null);
+  return n;
+}
+// projeto: quando todas as partes terminaram (lidas ou com erro), junta tudo nas mesmas músicas
+function fecharProjeto(projeto) {
+  const imps = db.prepare('SELECT * FROM importacoes WHERE projeto=? ORDER BY projeto_ordem, id').all(projeto);
+  if (!imps.length || imps.some(x => !x.resultado && x.status !== 'erro') || imps.length < (imps[0].projeto_total || 1)) return;
+  const lidas = imps.filter(x => x.resultado && x.status !== 'erro');
+  if (!lidas.length) return;
+  const rs = lidas.map(x => JSON.parse(x.resultado));
+  const base = imps[0].arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
+  try {
+    const pecas = M.juntarPartes(rs.map((r, k) => r.formato === 'musicxml' ? '' : r.texto).filter(Boolean), { fallbackTitle: base });
+    const r = { truncado: rs.some(x => x.truncado), falhas: rs.flatMap(x => x.falhas || []), motor: [...new Set(rs.map(x => x.motor))].join(', ') };
+    gravarMusicas({ ...lidas[0], origem: imps.map(x => x.arquivo).join(' + ') }, lidas.map(x => x.id), pecas, r);
+  } catch (e) {
+    const codigo = registrarErro({ uid: imps[0].dono_id, rota: `projeto ${projeto}`, mensagem: 'não foi possível juntar as partes do projeto', detalhe: e.stack || e.message });
+    for (const x of lidas) db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=? WHERE id=?").run(`Código do erro: ${codigo}`, agora(), x.id);
   }
 }
 const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em,progresso';
 rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
-  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor (defina a chave de um provedor: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, POLLINATIONS_API_KEY…).');
+  if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/importacoes');
   const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
   if (!EXT[tipo]) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
+  if (!temCredito(u)) return erro(res, 402, SEM_CREDITO);
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
-  if (db.prepare("SELECT COUNT(*) n FROM importacoes WHERE dono_id=? AND status IN ('na_fila','lendo')").get(u.id).n >= 5) return erro(res, 429, 'Espere terminar as leituras em andamento.');
+  // projeto: vários arquivos (melodia, harmonia, outras vozes) enviados juntos para formar as mesmas músicas
+  const ptok = String(req.headers['x-projeto'] || '');
+  const projeto = /^[A-Za-z0-9_-]{8,40}$/.test(ptok) ? `${u.id}:${ptok}` : null;
+  const ptotal = projeto ? Math.max(1, Math.min(20, +req.headers['x-projeto-total'] || 1)) : null, pordem = projeto ? Math.max(0, Math.min(19, +req.headers['x-projeto-ordem'] || 0)) : null;
+  if (db.prepare("SELECT COUNT(*) n FROM importacoes WHERE dono_id=? AND status IN ('na_fila','lendo')").get(u.id).n >= (projeto ? 20 : 5)) return erro(res, 429, 'Espere terminar as leituras em andamento.');
   const dados = await lerCorpo(req, 20 * 1024 * 1024);
   if (!dados.length) return erro(res, 400, 'Arquivo vazio.');
   if (tipo === 'application/pdf' && dados.subarray(0, 5).toString() !== '%PDF-') return erro(res, 400, 'O arquivo não parece um PDF.');
   const nome = limpa(decodeURIComponent(String(req.headers['x-arquivo'] || 'partitura')), 120) || 'partitura';
-  const r = db.prepare("INSERT INTO importacoes(dono_id,arquivo,tipo,tamanho,status,criado_em) VALUES(?,?,?,?,'na_fila',?)").run(u.id, nome, tipo, dados.length, agora());
+  const r = db.prepare("INSERT INTO importacoes(dono_id,arquivo,tipo,tamanho,status,criado_em,projeto,projeto_total,projeto_ordem) VALUES(?,?,?,?,'na_fila',?,?,?,?)").run(u.id, nome, tipo, dados.length, agora(), projeto, ptotal, pordem);
   const id = Number(r.lastInsertRowid);
   fs.writeFileSync(arquivoDe({ id, tipo }), dados, { mode: 0o600 });
-  auditar(u.id, 'importacao', `${id}: ${tipo} ${dados.length}B`, ip);
+  auditar(u.id, 'importacao', `${id}: ${tipo} ${dados.length}B${projeto ? ` (projeto, parte ${pordem + 1}/${ptotal})` : ''}`, ip);
+  debitar(u.id, 'armazenamento_mb', dados.length / 1048576, nome);
   enfileirar(id);
-  json(res, 202, { id, status: 'na_fila', arquivo: nome });
+  json(res, 202, { id, status: 'na_fila', arquivo: nome, projeto: projeto ? ptok : null });
 });
 rota('GET', '/api/importacoes', (req, res, { u }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
@@ -543,8 +674,23 @@ rota('GET', '/api/importacoes/:id', (req, res, { u, p }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
   const imp = importacaoVisivel(u, p.id);
   if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
-  const musicas = db.prepare('SELECT id,titulo,paginas,revisar FROM partituras WHERE importacao_id=? ORDER BY id').all(imp.id);
   const out = {}; for (const k of IMP_CAMPOS.split(',')) out[k] = imp[k];
+  if (imp.projeto) {
+    // projeto: o estado é o do conjunto (lendo até todas as partes terminarem; as músicas ficam na primeira parte lida)
+    const sib = db.prepare('SELECT id,arquivo,status,erro,aviso,progresso,resultado FROM importacoes WHERE projeto=? ORDER BY projeto_ordem, id').all(imp.projeto);
+    const ids = sib.map(x => x.id);
+    const musicas = db.prepare(`SELECT id,titulo,paginas,revisar FROM partituras WHERE importacao_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`).all(...ids);
+    const fim = sib.every(x => ['concluida', 'erro'].includes(x.status));
+    const lidas = sib.filter(x => x.resultado || x.status === 'concluida').length;
+    Object.assign(out, {
+      status: !fim ? (sib.some(x => x.status === 'lendo') ? 'lendo' : 'na_fila') : musicas.length ? 'concluida' : 'erro',
+      erro: fim && !musicas.length ? sib.find(x => x.erro)?.erro || null : null,
+      aviso: [...new Set(sib.map(x => x.aviso).concat(sib.filter(x => x.status === 'erro' && musicas.length).map(x => `${x.arquivo}: ${x.erro}`)).filter(Boolean))].join(' ') || null,
+      progresso: fim ? null : `${lidas}/${sib.length}`, musicas: musicas.length, projeto: { partes: sib.map(x => ({ id: x.id, arquivo: x.arquivo, status: x.status })) }
+    });
+    return json(res, 200, { ...out, posicao_na_fila: 0, partituras: musicas });
+  }
+  const musicas = db.prepare('SELECT id,titulo,paginas,revisar FROM partituras WHERE importacao_id=? ORDER BY id').all(imp.id);
   json(res, 200, { ...out, posicao_na_fila: imp.status === 'na_fila' ? fila.indexOf(imp.id) + 1 : 0, partituras: musicas });
 });
 rota('GET', '/api/importacoes/:id/arquivo', (req, res, { u, p }) => {
@@ -560,11 +706,17 @@ rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
   if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
   if (['na_fila', 'lendo'].includes(imp.status)) return erro(res, 409, 'A leitura ainda está em andamento.');
   if (!fs.existsSync(arquivoDe(imp))) return erro(res, 410, 'O arquivo original não está mais no servidor: anexe o PDF de novo.');
-  if (!motoresOMR().length) return erro(res, 503, 'Leitura por IA não configurada no servidor.');
+  if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/importacoes/reler');
+  if (!temCredito(u)) return erro(res, 402, SEM_CREDITO);
   if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
-  db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, concluido_em=NULL WHERE id=?").run(imp.id);
-  auditar(u.id, 'importacao_relida', String(imp.id), ip);
-  enfileirar(imp.id);
+  // projeto: relê todas as partes (as músicas juntam melodia e harmonia)
+  const todas = imp.projeto ? db.prepare('SELECT id,status FROM importacoes WHERE projeto=?').all(imp.projeto) : [imp];
+  if (todas.some(x => ['na_fila', 'lendo'].includes(x.status))) return erro(res, 409, 'A leitura ainda está em andamento.');
+  for (const x of todas) {
+    db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, resultado=NULL, cobrado=0, concluido_em=NULL WHERE id=?").run(x.id);
+    enfileirar(x.id);
+  }
+  auditar(u.id, 'importacao_relida', todas.map(x => x.id).join(','), ip);
   json(res, 202, { id: imp.id, status: 'na_fila' });
 });
 rota('DELETE', '/api/importacoes/:id/partituras', (req, res, { u, p, ip }) => {
@@ -572,10 +724,10 @@ rota('DELETE', '/api/importacoes/:id/partituras', (req, res, { u, p, ip }) => {
   const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+p.id);
   if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
   if (imp.status === 'lendo') return erro(res, 409, 'A leitura ainda está em andamento.');
-  const ids = db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(imp.id);
+  const daqui = imp.projeto ? db.prepare('SELECT id FROM importacoes WHERE projeto=?').all(imp.projeto).map(x => x.id) : [imp.id];
+  const ids = daqui.flatMap(x => db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(x));
   for (const pt of ids) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
-  db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(imp.id);
-  db.prepare('UPDATE importacoes SET musicas=0 WHERE id=?').run(imp.id);
+  for (const x of daqui) { db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(x); db.prepare('UPDATE importacoes SET musicas=0 WHERE id=?').run(x); }
   auditar(u.id, 'importacao_musicas_excluidas', `${imp.id}: ${ids.length}`, ip);
   json(res, 200, { ok: true, excluidas: ids.length });
 });
@@ -657,6 +809,7 @@ rota('POST', '/api/praticas', async (req, res, { u }) => {
   if (pid && !podeVerPartitura(u, db.prepare('SELECT * FROM partituras WHERE id=?').get(pid))) pid = null;
   const r = db.prepare('INSERT INTO praticas(usuario_id,partitura_id,titulo,instrumento,compassos,andamento,precisao,estrelas,pontos,xp,detalhes,criado_em) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(u.id, pid, limpa(b.titulo, 160), limpa(b.instrumento, 40), limpa(b.compassos, 20), num(b.andamento, 0.1, 3), num(b.precisao, 0, 1), num(b.estrelas, 0, 3), num(b.pontos, 0, 1e7), num(b.xp, 0, 1e6), JSON.stringify(b.detalhes || {}).slice(0, 20e3), agora());
+  debitar(u.id, 'pratica', 1, limpa(b.titulo, 60));
   json(res, 201, { id: Number(r.lastInsertRowid) });
 });
 rota('GET', '/api/praticas', (req, res, { u }) => {
@@ -748,7 +901,7 @@ function dadosDeConta(b, atual) {
   if (!email && !usuario) return { erro: 'Informe um e-mail ou um nome de usuário para o login.' };
   return { out };
 }
-const ADM_CAMPOS = 'id,usuario,email,nome,papel,ativo,trocar_senha,criado_em,ultimo_login,senha_trocada_em,bloqueado_ate,criado_por';
+const ADM_CAMPOS = 'id,usuario,email,nome,papel,ativo,trocar_senha,criado_em,ultimo_login,senha_trocada_em,bloqueado_ate,criado_por,creditos,creditos_usados,promocional,renovacoes,codigo_teste';
 const resumoAdm = x => {
   const { senha, bloqueado_ate, ...r } = x;
   return { ...r, ativo: !!x.ativo, trocar_senha: !!x.trocar_senha, pendente: pendente(x), bloqueado: bloqueado(x), bloqueado_ate: bloqueado(x) ? bloqueado_ate : null };
@@ -810,6 +963,14 @@ rota('PATCH', '/api/admin/usuarios/:id', async (req, res, { u, p, ip }) => {
     auditar(u.id, 'papel_alterado', `${alvo.id}: ${alvo.papel} -> ${b.papel}`, ip);
   }
   if (b.ativo != null && !!b.ativo !== !!alvo.ativo) { db.prepare('UPDATE usuarios SET ativo=? WHERE id=?').run(b.ativo ? 1 : 0, alvo.id); if (!b.ativo) encerrarSessoes(alvo.id); auditar(u.id, b.ativo ? 'usuario_ativado' : 'usuario_desativado', String(alvo.id), ip); }
+  // créditos tm3d: recarga/ajuste (positivo ou negativo) e conta promocional (renova 100 quando acaba)
+  const ajuste = Number(b.creditos_ajuste);
+  if (b.creditos_ajuste != null && Number.isFinite(ajuste) && ajuste !== 0 && Math.abs(ajuste) <= 100000) {
+    db.prepare('UPDATE usuarios SET creditos=creditos+? WHERE id=?').run(r3(ajuste), alvo.id);
+    auditar(u.id, 'creditos_ajustados', `${alvo.id}: ${ajuste > 0 ? '+' : ''}${r3(ajuste)} tm3d`, ip);
+    notificar(alvo.id, 'creditos', ajuste > 0 ? `Recarga de ${r3(ajuste)} tm3d.` : `Ajuste de ${r3(ajuste)} tm3d no seu saldo.`);
+  }
+  if (b.promocional != null && !!b.promocional !== !!alvo.promocional) { db.prepare('UPDATE usuarios SET promocional=? WHERE id=?').run(b.promocional ? 1 : 0, alvo.id); auditar(u.id, 'promocional_alterado', `${alvo.id}: ${b.promocional ? 'sim' : 'não'}`, ip); }
   if (b.trocar_senha != null && !!b.trocar_senha !== !!alvo.trocar_senha) { db.prepare('UPDATE usuarios SET trocar_senha=? WHERE id=?').run(b.trocar_senha ? 1 : 0, alvo.id); auditar(u.id, 'troca_de_senha_exigida', `${alvo.id}: ${b.trocar_senha ? 'sim' : 'não'}`, ip); }
   json(res, 200, { ok: true, usuario: resumoAdm({ ...db.prepare(`SELECT ${ADM_CAMPOS}, senha FROM usuarios WHERE id=?`).get(alvo.id), sessoes: sessoesDe(alvo.id, null).length }) });
 });
@@ -864,6 +1025,80 @@ rota('GET', '/api/admin/auditoria', (req, res, { u, url }) => {
   if (acao && /^[a-z_]{2,40}$/.test(acao)) { where.push('a.acao=?'); args.push(acao); }
   const lim = Math.min(1000, Math.max(1, +(url.searchParams.get('limite') || 300)));
   json(res, 200, { registros: db.prepare(`SELECT a.*, u.nome AS usuario_nome FROM auditoria a LEFT JOIN usuarios u ON u.id=a.usuario_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT ${lim}`).all(...args) });
+});
+
+// log de erros (administração): o código que o usuário recebe (E00042) leva ao detalhe
+rota('GET', '/api/admin/erros', (req, res, { u, url }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const id = idDoCodigo(url.searchParams.get('codigo'));
+  const pend = url.searchParams.get('pendentes') === '1';
+  const where = [], args = [];
+  if (id) { where.push('e.id=?'); args.push(+id); }
+  if (pend) where.push('e.resolvido_em IS NULL');
+  const lista = db.prepare(`SELECT e.*, u.nome AS usuario_nome FROM erros e LEFT JOIN usuarios u ON u.id=e.usuario_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY e.id DESC LIMIT 300`).all(...args);
+  json(res, 200, { erros: lista.map(e => ({ ...e, codigo: codigoErro(e.id) })), pendentes: db.prepare('SELECT COUNT(*) n FROM erros WHERE resolvido_em IS NULL').get().n });
+});
+rota('POST', '/api/admin/erros/:id/resolver', (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const id = idDoCodigo(p.id);
+  if (!id || !db.prepare('UPDATE erros SET resolvido_em=?, resolvido_por=? WHERE id=?').run(agora(), u.id, +id).changes) return erro(res, 404, 'Erro não encontrado.');
+  auditar(u.id, 'erro_resolvido', codigoErro(+id), ip);
+  json(res, 200, { ok: true });
+});
+// créditos: consumo de todos (administração) e códigos de teste (cadastro promocional)
+rota('GET', '/api/admin/creditos', (req, res, { u }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  json(res, 200, {
+    custos: Object.entries(CUSTOS).map(([k, v]) => ({ recurso: k, nome: RECURSOS[k] || k, custo: v })),
+    por_recurso: db.prepare('SELECT recurso, COUNT(*) vezes, ROUND(SUM(quantidade),3) quantidade, ROUND(SUM(custo),3) custo FROM consumo GROUP BY recurso ORDER BY custo DESC').all().map(r => ({ ...r, nome: RECURSOS[r.recurso] || r.recurso })),
+    usuarios: db.prepare('SELECT id,nome,papel,creditos,creditos_usados,promocional,renovacoes FROM usuarios ORDER BY creditos_usados DESC LIMIT 200').all()
+  });
+});
+rota('GET', '/api/admin/codigos', (req, res, { u }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  json(res, 200, { codigos: db.prepare('SELECT * FROM codigos_teste ORDER BY criado_em DESC').all(), do_ambiente: String(env('TM3D_CODIGOS') || '').split(',').filter(x => x.trim()).length });
+});
+rota('POST', '/api/admin/codigos', async (req, res, { u, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  const b = await lerJSON(req);
+  const cod = (limpa(b.codigo, 40) || 'TESTE-' + crypto.randomBytes(4).toString('hex')).toUpperCase();
+  if (!/^[A-Z0-9_-]{4,40}$/.test(cod)) return erro(res, 400, 'Código: 4 a 40 letras, números, hífen ou sublinhado.');
+  if (db.prepare('SELECT 1 FROM codigos_teste WHERE codigo=?').get(cod)) return erro(res, 409, 'Este código já existe.');
+  const max = b.max_usos ? Math.max(1, Math.min(100000, +b.max_usos | 0)) : null;
+  db.prepare('INSERT INTO codigos_teste(codigo,criado_por,criado_em,max_usos) VALUES(?,?,?,?)').run(cod, u.id, agora(), max);
+  auditar(u.id, 'codigo_teste_criado', cod, ip);
+  json(res, 201, { codigo: cod, max_usos: max });
+});
+rota('DELETE', '/api/admin/codigos/:cod', (req, res, { u, p, ip }) => {
+  if (!exige(u, 'admin')) return erro(res, 403, 'Só administradores.');
+  if (!db.prepare('UPDATE codigos_teste SET ativo=0 WHERE codigo=?').run(String(p.cod).toUpperCase()).changes) return erro(res, 404, 'Código não encontrado.');
+  auditar(u.id, 'codigo_teste_desativado', String(p.cod).toUpperCase(), ip);
+  json(res, 200, { ok: true });
+});
+
+// minhas notificações (erros só com o código, créditos, estrelas)
+rota('GET', '/api/eu/notificacoes', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  json(res, 200, { notificacoes: db.prepare('SELECT id,quando,tipo,texto,codigo,lida_em FROM notificacoes WHERE usuario_id=? ORDER BY id DESC LIMIT 50').all(u.id), nao_lidas: db.prepare('SELECT COUNT(*) n FROM notificacoes WHERE usuario_id=? AND lida_em IS NULL').get(u.id).n });
+});
+rota('POST', '/api/eu/notificacoes/lidas', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  db.prepare('UPDATE notificacoes SET lida_em=? WHERE usuario_id=? AND lida_em IS NULL').run(agora(), u.id);
+  json(res, 200, { ok: true });
+});
+// meus créditos: saldo, uso, média e o que cada recurso custa
+rota('GET', '/api/eu/creditos', (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const x = db.prepare('SELECT creditos, creditos_usados, promocional, renovacoes, criado_em FROM usuarios WHERE id=?').get(u.id);
+  const usos = db.prepare('SELECT COUNT(*) n FROM consumo WHERE usuario_id=?').get(u.id).n;
+  const dias = Math.max(1, (Date.now() - Date.parse(x.criado_em)) / 864e5);
+  json(res, 200, {
+    saldo: r3(x.creditos), usados: r3(x.creditos_usados), inicial: CREDITO_INICIAL, promocional: !!x.promocional, renovacoes: x.renovacoes, estrelas: Math.floor(x.creditos_usados / 100), ilimitado: exige(u, 'admin'),
+    media_diaria: r3(x.creditos_usados / dias), media_por_uso: usos ? r3(x.creditos_usados / usos) : 0, usos,
+    por_recurso: db.prepare('SELECT recurso, COUNT(*) vezes, ROUND(SUM(quantidade),3) quantidade, ROUND(SUM(custo),3) custo FROM consumo WHERE usuario_id=? GROUP BY recurso ORDER BY custo DESC').all(u.id).map(r => ({ ...r, nome: RECURSOS[r.recurso] || r.recurso })),
+    custos: Object.entries(CUSTOS).map(([k, v]) => ({ recurso: k, nome: RECURSOS[k] || k, custo: v })),
+    ultimos: db.prepare('SELECT quando, recurso, quantidade, custo, detalhe FROM consumo WHERE usuario_id=? ORDER BY id DESC LIMIT 20').all(u.id).map(r => ({ ...r, nome: RECURSOS[r.recurso] || r.recurso }))
+  });
 });
 
 // minha conta: perfil (correção de dados, LGPD art. 18, III) e sessões ativas
@@ -936,7 +1171,12 @@ const server = http.createServer(async (req, res) => {
     if (r.metodo !== metodo) continue;
     const m = r.re.exec(p);
     if (!m) continue;
-    try { return await r.fn(req, res, { u, ip, p: m.groups || {}, url }); } catch (e) { if (!res.headersSent) return erro(res, e.status || 500, e.status ? e.message : 'Erro interno'); console.error(e); return; }
+    try { return await r.fn(req, res, { u, ip, p: m.groups || {}, url }); } catch (e) {
+      if (e.status) { if (!res.headersSent) erro(res, e.status, e.message); return; }
+      const codigo = registrarErro({ uid: u?.id, rota: `${metodo} ${p}`, mensagem: e.message || 'erro interno', detalhe: e.stack });
+      if (!res.headersSent) erro(res, 500, msgErro(codigo));
+      return;
+    }
   }
   if (p.startsWith('/api/')) return erro(res, 404, 'Rota não encontrada.');
   if (metodo !== 'GET' && metodo !== 'HEAD') return erro(res, 405, 'Método não permitido.');

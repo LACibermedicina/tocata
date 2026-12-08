@@ -126,6 +126,8 @@ function showAuth(srv, app) {
       <label><span class="lbl-login">E-mail ou usuário</span><input id="a-login" autocomplete="username" maxlength="254" required></label>
       <label>Senha<input id="a-senha" type="password" autocomplete="current-password" required aria-describedby="a-regra"></label>
       <p class="only-criar auth-hint" id="a-regra">${esc(regraSenha(8))}</p>
+      <label class="only-criar">Código de teste (opcional)<input id="a-codigo" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="a-codigo-d"></label>
+      <p class="only-criar auth-hint" id="a-codigo-d">Toda conta começa com 100 créditos de uso (tm3d). Com um código de teste, os créditos são renovados sempre que acabam.</p>
       <label class="only-criar consent"><input type="checkbox" id="a-lgpd"> <span>Li e aceito a <a href="${BASE()}privacidade" target="_blank" rel="noopener">política de privacidade</a>. Minhas partituras e resultados ficam guardados para eu acompanhar meu progresso; o áudio do microfone é analisado só no meu aparelho.</span></label>
       <p id="a-erro" role="alert"></p>
       <button class="primary" id="a-ok">Entrar</button>
@@ -151,7 +153,7 @@ function showAuth(srv, app) {
     const login = el.querySelector('#a-login').value.trim(), senha = el.querySelector('#a-senha').value;
     try {
       const r = modo === 'criar'
-        ? await api('POST', 'api/auth/cadastro', { nome: el.querySelector('#a-nome').value.trim(), email: login, senha, consentimento: el.querySelector('#a-lgpd').checked })
+        ? await api('POST', 'api/auth/cadastro', { nome: el.querySelector('#a-nome').value.trim(), email: login, senha, consentimento: el.querySelector('#a-lgpd').checked, codigo: el.querySelector('#a-codigo').value.trim() })
         : await api('POST', 'api/auth/login', { login, senha });
       srv.user = r.usuario;
       el.remove();
@@ -230,9 +232,13 @@ function afterLogin(srv, app) {
   const u = srv.user;
   const chip = document.createElement('div');
   chip.className = 'user-chip';
-  chip.innerHTML = `<span class="uc-nome">${esc(u.nome)} · ${esc(PAPEL[u.papel] || u.papel)}</span><button class="ghost" id="btn-sair">Sair</button>`;
+  chip.innerHTML = `<button class="hd-ic" id="btn-cred" data-explica="ex_credits"></button>
+    <span class="notif-w"><button class="hd-ic" id="btn-notif" aria-expanded="false" aria-controls="notif-pan" data-explica="ex_notif"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1z" fill="currentColor"/></svg><em class="badge" id="notif-n"></em></button>
+    <div class="notif-pan" id="notif-pan" role="region" aria-label="Notificações" hidden></div></span>
+    <span class="uc-nome">${esc(u.nome)} · ${esc(PAPEL[u.papel] || u.papel)}</span><button class="ghost" id="btn-sair">Sair</button>`;
   document.querySelector('.top-r').appendChild(chip);
   chip.querySelector('#btn-sair').addEventListener('click', async () => { await api('POST', 'api/auth/sair').catch(() => {}); location.reload(); });
+  avisos(srv, app, chip);
   // seção Conta (perfil, senha, sessões, turmas, administração, LGPD)
   const nav = document.querySelector('#nav');
   const b = document.createElement('button');
@@ -249,6 +255,45 @@ function afterLogin(srv, app) {
   else { liberar(); srv.onLogin?.(); }
 }
 
+// créditos (tm3d e estrelas) e notificações no cabeçalho; atualizados a cada 30 s
+function avisos(srv, app, chip) {
+  const bCred = chip.querySelector('#btn-cred'), bN = chip.querySelector('#btn-notif'), pan = chip.querySelector('#notif-pan');
+  const num = x => Number(x || 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+  srv.mostrarCreditos = c => {
+    if (!c) return;
+    const est = c.estrelas ? `<span class="hd-est" aria-hidden="true">★${c.estrelas > 1 ? c.estrelas : ''}</span>` : '';
+    bCred.innerHTML = `${est}<b>${c.ilimitado ? '∞' : num(c.saldo)}</b><small>tm3d</small>`;
+    bCred.classList.toggle('baixo', !c.ilimitado && !c.promocional && c.saldo <= 10);
+    bCred.setAttribute('aria-label', `${app.t('credits')}: ${c.ilimitado ? 'ilimitado' : num(c.saldo) + ' tm3d'}${c.estrelas ? `, ${c.estrelas} estrela(s)` : ''}${c.promocional ? ', conta de teste' : ''}`);
+  };
+  srv.mostrarCreditos(srv.user.creditos);
+  let lista = [];
+  const desenhar = () => {
+    pan.innerHTML = `<h3>${esc(app.t('notifications'))}</h3>` + (lista.length ? `<ul>${lista.map(n => `<li class="${n.lida_em ? '' : 'nova'} n-${esc(n.tipo)}"><span>${esc(n.texto)}</span>${n.codigo ? ` <code>${esc(n.codigo)}</code>` : ''}<small>${esc(quando(n.quando))}</small></li>`).join('')}</ul>` : '<p class="muted">Nenhuma notificação.</p>');
+  };
+  async function atualizar() {
+    try {
+      const [n, s] = await Promise.all([api('GET', 'api/eu/notificacoes'), api('GET', 'api/sessao')]);
+      lista = n.notificacoes;
+      const b = chip.querySelector('#notif-n'); b.textContent = n.nao_lidas ? (n.nao_lidas > 9 ? '9+' : n.nao_lidas) : '';
+      bN.setAttribute('aria-label', `${app.t('notifications')}${n.nao_lidas ? ` (${n.nao_lidas} novas)` : ''}`);
+      if (s.usuario) { srv.user.creditos = s.usuario.creditos; srv.mostrarCreditos(s.usuario.creditos); }
+      if (!pan.hidden) desenhar();
+    } catch (e) { /* offline: tenta de novo depois */ }
+  }
+  srv.atualizarAvisos = atualizar;
+  bN.addEventListener('click', async e => {
+    e.stopPropagation();
+    const abrir = pan.hidden;
+    pan.hidden = !abrir; bN.setAttribute('aria-expanded', String(abrir));
+    if (abrir) { desenhar(); pan.tabIndex = -1; pan.focus(); if (lista.some(n => !n.lida_em)) { await api('POST', 'api/eu/notificacoes/lidas').catch(() => {}); chip.querySelector('#notif-n').textContent = ''; lista = lista.map(n => ({ ...n, lida_em: n.lida_em || 'agora' })); } }
+  });
+  document.addEventListener('click', e => { if (!pan.hidden && !pan.contains(e.target)) { pan.hidden = true; bN.setAttribute('aria-expanded', 'false'); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !pan.hidden) { pan.hidden = true; bN.setAttribute('aria-expanded', 'false'); bN.focus(); } });
+  bCred.addEventListener('click', () => { app.go?.('conta'); setTimeout(() => document.querySelector('#creditos')?.scrollIntoView({ block: 'start' }), 300); });
+  atualizar(); setInterval(atualizar, 30e3);
+}
+
 async function renderConta(srv, app, el, chip) {
   const u = srv.user;
   const admin = ['admin', 'root'].includes(u.papel), prof = admin || u.papel === 'professor';
@@ -257,6 +302,7 @@ async function renderConta(srv, app, el, chip) {
   let html = `<h1 id="h-conta">${esc(u.nome)}</h1><p class="muted">${esc(PAPEL[u.papel])}${u.email ? ' · ' + esc(u.email) : ''}${u.usuario ? ' · usuário ' + esc(u.usuario) : ''} · ${prs.xp.toLocaleString('pt-BR')} XP no servidor</p>
   <p id="conta-msg" role="status" class="conta-msg"></p>
   <div><h2>Últimas práticas</h2>${prs.praticas.length ? `<table class="hist"><thead><tr><th>Peça</th><th>Compassos</th><th class="r">Precisão</th><th class="r">Estrelas</th></tr></thead><tbody>${prs.praticas.slice(0, 10).map(p => `<tr><td data-l="Peça">${esc(p.titulo)}</td><td data-l="Compassos">${esc(p.compassos)}</td><td class="r" data-l="Precisão">${Math.round(p.precisao * 100)}%</td><td class="r" data-l="Estrelas">${'★'.repeat(p.estrelas)}${'☆'.repeat(3 - p.estrelas)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhuma prática registrada ainda.</p>'}</div>`;
+  html += `<h2 id="creditos" tabindex="-1">Créditos de uso (tm3d)</h2><div id="cred-box"><p class="muted">Carregando…</p></div>`;
   if (prof) html += `<h2>Turmas</h2><form id="f-turma" class="row"><label class="sr-only" for="t-nome">Nome da nova turma</label><input id="t-nome" placeholder="Nome da nova turma" maxlength="80" class="inp" style="max-width:360px"><button class="primary">Criar turma</button></form><div id="turmas"></div>`;
   if (admin) html += `<h2>Usuários e credenciais</h2>
     <form id="f-busca" class="row adm-bar" role="search">
@@ -266,7 +312,13 @@ async function renderConta(srv, app, el, chip) {
       <button type="button" class="primary" id="btn-novo-u">Novo usuário</button>
     </form>
     <div id="usuarios" class="scroll"></div>
-    <details id="aud"><summary>Auditoria recente</summary><div id="aud-lista"><p class="muted">Carregando…</p></div></details>`;
+    <details id="aud"><summary>Auditoria recente</summary><div id="aud-lista"><p class="muted">Carregando…</p></div></details>
+    <h2>Erros do sistema</h2>
+    <p class="muted">O usuário recebe só o código (ex.: E00042); o detalhe técnico fica aqui.</p>
+    <form id="f-erros" class="row adm-bar" role="search"><label class="sr-only" for="er-cod">Código do erro</label><input id="er-cod" class="inp" placeholder="Código (E00042)" style="max-width:200px" autocapitalize="characters"><label class="chk"><input type="checkbox" id="er-pend" checked> Só pendentes</label><button class="ghost">Buscar</button></form>
+    <div id="erros-lista"></div>
+    <h2>Créditos e códigos de teste</h2>
+    <div id="adm-cred"></div>`;
   html += `<h2>Meus dados</h2>
     <form id="f-perfil" class="form-grid conta-form">
       <label>Nome<input id="p-nome" class="inp" maxlength="80" autocomplete="name" value="${esc(u.nome)}"></label>
@@ -299,6 +351,8 @@ async function renderConta(srv, app, el, chip) {
       if (b.dataset.acao === 'sessao-fim') { const r = await api('DELETE', `api/eu/sessoes/${id}`); if (r.atual) return location.reload(); msg('Sessão encerrada.', 'good'); renderSessoes(); }
       if (b.dataset.acao === 'sessoes-outras') { const r = await api('POST', 'api/eu/sessoes/encerrar-outras'); msg(`${plural(r.encerradas, 'sessão encerrada', 'sessões encerradas')}.`, 'good'); renderSessoes(); }
       if (b.dataset.acao === 'gerir') gerirUsuario(+id);
+      if (b.dataset.acao === 'resolver') { await api('POST', `api/admin/erros/${id}/resolver`); renderErros(); }
+      if (b.dataset.acao === 'cod-off') { await api('DELETE', `api/admin/codigos/${encodeURIComponent(id)}`); renderAdmCreditos(); }
     } catch (ex) { msg(ex.message, 'bad'); }
   };
 
@@ -317,6 +371,46 @@ async function renderConta(srv, app, el, chip) {
       ${sessoes.length > 1 ? '<div class="row" style="margin-top:8px"><button class="ghost" data-acao="sessoes-outras">Encerrar todas as outras</button></div>' : ''}`;
   }
 
+  // ----- créditos tm3d -----
+  const num = (x, d = 2) => Number(x || 0).toLocaleString('pt-BR', { maximumFractionDigits: d });
+  async function renderCreditos() {
+    const c = await api('GET', 'api/eu/creditos');
+    srv.mostrarCreditos?.({ saldo: c.saldo, usados: c.usados, estrelas: c.estrelas, promocional: c.promocional, ilimitado: c.ilimitado });
+    el.querySelector('#cred-box').innerHTML = `<div class="cred-top">
+        <div class="cred-n"><small>Saldo</small><b>${c.ilimitado ? '∞' : num(c.saldo)}</b><span>tm3d${c.ilimitado ? ' · administração sem limite' : ''}</span></div>
+        <div class="cred-n"><small>Usados</small><b>${num(c.usados)}</b><span>tm3d desde o cadastro</span></div>
+        <div class="cred-n"><small>Estrelas</small><b>${c.estrelas ? '★'.repeat(Math.min(c.estrelas, 10)) + (c.estrelas > 10 ? ' ×' + c.estrelas : '') : '–'}</b><span>uma a cada 100 tm3d usados</span></div>
+        <div class="cred-n"><small>Média</small><b>${num(c.media_diaria)}</b><span>tm3d por dia · ${num(c.media_por_uso, 3)} por uso (${c.usos} usos)</span></div>
+      </div>
+      <p class="muted">${c.promocional ? `Conta de teste: os créditos são renovados com mais ${c.inicial} tm3d sempre que acabam${c.renovacoes ? ` (renovados ${c.renovacoes}×)` : ''}.` : `Toda conta começa com ${c.inicial} tm3d. Quando acabarem, peça uma recarga ao administrador.`}</p>
+      ${c.por_recurso.length ? `<table class="hist"><thead><tr><th>Recurso</th><th class="r">Vezes</th><th class="r">Quantidade</th><th class="r">tm3d</th></tr></thead><tbody>${c.por_recurso.map(r => `<tr><td data-l="Recurso">${esc(r.nome)}</td><td class="r" data-l="Vezes">${r.vezes}</td><td class="r" data-l="Quantidade">${num(r.quantidade)}</td><td class="r" data-l="tm3d">${num(r.custo, 3)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum uso registrado ainda.</p>'}
+      <details><summary>Quanto custa cada recurso</summary><p class="muted">Valores médios do que cada recurso consome da chave de API de IA e do servidor.</p><ul class="lista">${c.custos.map(x => `<li>${esc(x.nome)}: ${num(x.custo, 3)} tm3d${x.recurso === 'armazenamento_mb' ? ' por MB' : x.recurso === 'ia_pagina' ? ' por página' : ''}</li>`).join('')}</ul></details>
+      ${c.ultimos.length ? `<details><summary>Últimos usos</summary><table class="hist"><tbody>${c.ultimos.map(r => `<tr><td data-l="Quando">${esc(quando(r.quando))}</td><td data-l="Recurso">${esc(r.nome)}</td><td data-l="Detalhe">${esc(r.detalhe || '')}</td><td class="r" data-l="tm3d">−${num(r.custo, 3)}</td></tr>`).join('')}</tbody></table></details>` : ''}`;
+  }
+  async function renderErros() {
+    const box = el.querySelector('#erros-lista'); if (!box) return;
+    const qs = new URLSearchParams(); const cod = el.querySelector('#er-cod').value.trim();
+    if (cod) qs.set('codigo', cod); else if (el.querySelector('#er-pend').checked) qs.set('pendentes', '1');
+    const r = await api('GET', 'api/admin/erros?' + qs);
+    box.innerHTML = `<p class="muted">${plural(r.pendentes, 'erro pendente', 'erros pendentes')}</p>` + (r.erros.length ? `<table class="hist"><thead><tr><th>Código</th><th>Quando</th><th>Usuário</th><th>Onde</th><th>O que houve</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${r.erros.map(x => `<tr><td data-l="Código"><code>${esc(x.codigo)}</code></td><td data-l="Quando">${esc(quando(x.quando))}</td><td data-l="Usuário">${esc(x.usuario_nome || '–')}</td><td data-l="Onde">${esc(x.rota || '')}</td>
+      <td data-l="O que houve">${esc(x.mensagem)}${x.detalhe ? `<details><summary>Detalhe</summary><pre class="err-det">${esc(x.detalhe)}</pre></details>` : ''}</td>
+      <td class="r">${x.resolvido_em ? `<span class="st st-ok">Resolvido</span>` : `<button class="ghost sm" data-acao="resolver" data-id="${esc(x.codigo)}">Marcar resolvido</button>`}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum erro encontrado.</p>');
+  }
+  async function renderAdmCreditos() {
+    const box = el.querySelector('#adm-cred'); if (!box) return;
+    const [c, cods] = await Promise.all([api('GET', 'api/admin/creditos'), api('GET', 'api/admin/codigos')]);
+    box.innerHTML = `${c.por_recurso.length ? `<table class="hist"><thead><tr><th>Recurso (todos os usuários)</th><th class="r">Vezes</th><th class="r">Quantidade</th><th class="r">tm3d</th></tr></thead><tbody>${c.por_recurso.map(r => `<tr><td data-l="Recurso">${esc(r.nome)}</td><td class="r" data-l="Vezes">${r.vezes}</td><td class="r" data-l="Quantidade">${num(r.quantidade)}</td><td class="r" data-l="tm3d">${num(r.custo, 3)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum consumo registrado ainda.</p>'}
+      <p class="muted">Custos atuais: ${c.custos.map(x => `${esc(x.nome)} ${num(x.custo, 3)}`).join(' · ')} tm3d (variável TM3D_CUSTOS no servidor). Recarga de um usuário: Usuários → Gerenciar.</p>
+      <h3>Códigos de teste</h3>
+      <p class="muted">Quem se cadastra com um código de teste tem os créditos renovados (+100 tm3d) sempre que acabam.${cods.do_ambiente ? ` Há também ${cods.do_ambiente} código(s) definidos no servidor (TM3D_CODIGOS).` : ''}</p>
+      <form id="f-codigo" class="row adm-bar"><label class="sr-only" for="cd-cod">Código</label><input id="cd-cod" class="inp" placeholder="Código (vazio = gerar)" maxlength="40" style="max-width:220px" autocapitalize="characters"><label class="sr-only" for="cd-max">Máximo de usos</label><input id="cd-max" type="number" min="1" class="inp" placeholder="Usos (vazio = sem limite)" style="max-width:220px"><button class="primary">Criar código</button></form>
+      ${cods.codigos.length ? `<table class="hist"><thead><tr><th>Código</th><th class="r">Usos</th><th>Criado</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${cods.codigos.map(x => `<tr><td data-l="Código"><code>${esc(x.codigo)}</code>${x.ativo ? '' : ' <span class="st st-off">Desativado</span>'}</td><td class="r" data-l="Usos">${x.usos}${x.max_usos ? ' / ' + x.max_usos : ''}</td><td data-l="Criado">${esc(quando(x.criado_em))}</td><td class="r">${x.ativo ? `<button class="ghost sm" data-acao="cod-off" data-id="${esc(x.codigo)}">Desativar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum código criado.</p>'}`;
+    box.querySelector('#f-codigo').addEventListener('submit', async e => {
+      e.preventDefault();
+      try { const r = await api('POST', 'api/admin/codigos', { codigo: box.querySelector('#cd-cod').value.trim(), max_usos: box.querySelector('#cd-max').value || null }); msg(`Código ${r.codigo} criado.`, 'good'); renderAdmCreditos(); } catch (ex) { msg(ex.message, 'bad'); }
+    });
+  }
+
   // ----- administração de usuários -----
   const situacao = x => [
     !x.ativo ? '<span class="st st-off">Desativado</span>' : '',
@@ -332,9 +426,9 @@ async function renderConta(srv, app, el, chip) {
     const q = el.querySelector('#ub-q').value.trim(), papel = el.querySelector('#ub-papel').value, sit = el.querySelector('#ub-sit').value;
     if (q) qs.set('q', q); if (papel) qs.set('papel', papel); if (sit) qs.set('situacao', sit);
     const { usuarios } = await api('GET', 'api/admin/usuarios' + (qs.toString() ? '?' + qs : ''));
-    box.innerHTML = usuarios.length ? `<p class="muted">${plural(usuarios.length, 'usuário', 'usuários')}</p><table class="hist"><thead><tr><th>Nome</th><th>Login</th><th>Papel</th><th>Situação</th><th>Último acesso</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${usuarios.map(x => `<tr>
+    box.innerHTML = usuarios.length ? `<p class="muted">${plural(usuarios.length, 'usuário', 'usuários')}</p><table class="hist"><thead><tr><th>Nome</th><th>Login</th><th>Papel</th><th>Situação</th><th class="r">Créditos</th><th>Último acesso</th><th class="r"><span class="sr-only">Ação</span></th></tr></thead><tbody>${usuarios.map(x => `<tr>
       <td data-l="Nome">${esc(x.nome)}</td><td data-l="Login">${esc(x.email || '')}${x.email && x.usuario ? '<br>' : ''}${x.usuario ? `<span class="muted">${esc(x.usuario)}</span>` : ''}</td>
-      <td data-l="Papel">${esc(PAPEL[x.papel])}</td><td data-l="Situação">${situacao(x)}</td><td data-l="Último acesso">${esc(quando(x.ultimo_login))}${x.sessoes ? ` <span class="muted">· ${plural(x.sessoes, 'sessão', 'sessões')}</span>` : ''}</td>
+      <td data-l="Papel">${esc(PAPEL[x.papel])}</td><td data-l="Situação">${situacao(x)}</td><td class="r" data-l="Créditos">${['admin', 'root'].includes(x.papel) ? '∞' : `${num(x.creditos, 1)} tm3d`}${x.promocional ? ' <span class="st st-warn">teste</span>' : ''}</td><td data-l="Último acesso">${esc(quando(x.ultimo_login))}${x.sessoes ? ` <span class="muted">· ${plural(x.sessoes, 'sessão', 'sessões')}</span>` : ''}</td>
       <td class="r">${gerivel(x) ? `<button class="ghost sm" data-acao="gerir" data-id="${x.id}" aria-label="Gerenciar ${esc(x.nome)}">Gerenciar</button>` : `<button class="ghost sm" data-acao="gerir" data-id="${x.id}" aria-label="Ver ${esc(x.nome)}">Ver</button>`}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nenhum usuário encontrado.</p>';
   }
   async function renderAuditoria() {
@@ -380,6 +474,10 @@ async function renderConta(srv, app, el, chip) {
           <label>Papel<select name="papel" class="inp"${dis}>${(x.papel === 'root' ? ['root'] : ['aluno', 'professor', 'admin']).map(p => `<option value="${p}"${p === x.papel ? ' selected' : ''}${p === 'admin' && u.papel !== 'root' ? ' disabled' : ''}>${PAPEL[p]}</option>`).join('')}</select></label>
           <label class="chk"><input type="checkbox" name="ativo"${x.ativo ? ' checked' : ''}${dis}> Conta ativa (desativar encerra as sessões)</label>
           <label class="chk"><input type="checkbox" name="trocar_senha"${x.trocar_senha ? ' checked' : ''}${dis}> Exigir troca de senha no próximo acesso</label>
+          <h3>Créditos (tm3d)</h3>
+          <p class="muted">Saldo ${num(x.creditos)} · usados ${num(x.creditos_usados)} · ${Math.floor((x.creditos_usados || 0) / 100)} estrela(s)${x.codigo_teste ? ` · código ${esc(x.codigo_teste)}` : ''}${x.renovacoes ? ` · renovado ${x.renovacoes}×` : ''}</p>
+          <label>Recarga ou ajuste (use negativo para descontar)<input name="creditos_ajuste" type="number" step="0.1" class="inp" placeholder="ex.: 100"${dis}></label>
+          <label class="chk"><input type="checkbox" name="promocional"${x.promocional ? ' checked' : ''}${dis}> Conta de teste (renova 100 tm3d quando acaba)</label>
           ${pode ? '<div><button class="primary">Salvar</button></div>' : ''}
         </form>
         <div class="form-grid">
@@ -404,7 +502,7 @@ async function renderConta(srv, app, el, chip) {
       e.preventDefault();
       const f = e.currentTarget;
       try {
-        await api('PATCH', `api/admin/usuarios/${id}`, { nome: f.nome.value, email: f.email.value, usuario: f.usuario.value, papel: f.papel.value, ativo: f.ativo.checked, trocar_senha: f.trocar_senha.checked });
+        await api('PATCH', `api/admin/usuarios/${id}`, { nome: f.nome.value, email: f.email.value, usuario: f.usuario.value, papel: f.papel.value, ativo: f.ativo.checked, trocar_senha: f.trocar_senha.checked, promocional: f.promocional.checked, ...(f.creditos_ajuste.value ? { creditos_ajuste: +f.creditos_ajuste.value } : {}) });
         msg(`Dados de ${f.nome.value} salvos.`, 'good'); reabrir();
       } catch (ex) { err(ex.message); }
     });
@@ -433,6 +531,8 @@ async function renderConta(srv, app, el, chip) {
     el.querySelectorAll('#ub-papel, #ub-sit').forEach(s => s.addEventListener('change', () => renderUsuarios().catch(ex => msg(ex.message, 'bad'))));
     el.querySelector('#btn-novo-u').addEventListener('click', novoUsuario);
     el.querySelector('#aud').addEventListener('toggle', e => { if (e.currentTarget.open) renderAuditoria().catch(ex => msg(ex.message, 'bad')); });
+    el.querySelector('#f-erros').addEventListener('submit', e => { e.preventDefault(); renderErros().catch(ex => msg(ex.message, 'bad')); });
+    el.querySelector('#er-pend').addEventListener('change', () => renderErros().catch(ex => msg(ex.message, 'bad')));
   }
   const pEmail = el.querySelector('#p-email');
   pEmail.addEventListener('input', () => { el.querySelector('#p-senha-l').hidden = pEmail.value.trim().toLowerCase() === (u.email || ''); });
@@ -466,7 +566,9 @@ async function renderConta(srv, app, el, chip) {
     try { await api('POST', 'api/eu/excluir', { senha: el.querySelector('#del-senha').value }); location.reload(); } catch (ex) { msg(ex.message, 'bad'); }
   });
   const falha = ex => msg(ex.message, 'bad');
-  renderTurmas().catch(falha); renderUsuarios().catch(falha); renderSessoes().catch(falha);
+  renderTurmas().catch(falha); renderUsuarios().catch(falha); renderSessoes().catch(falha); renderCreditos().catch(falha);
+  if (admin) { renderErros().catch(falha); renderAdmCreditos().catch(falha); }
+  if (location.hash === '#creditos') el.querySelector('#creditos')?.focus();
 }
 
 function injectStyles() {
@@ -496,6 +598,20 @@ body.trancado .modal-bg{background:radial-gradient(circle at 30% 20%,#2a2050,#10
 .lista{margin:0;padding-left:18px;font-size:14px;display:grid;gap:4px}
 #aud{margin-top:14px}#aud summary,.modal details summary{cursor:pointer;font-weight:600;min-height:32px}
 .copy-inp{font-family:ui-monospace,monospace;font-size:13px}
+.hd-ic{position:relative;display:inline-flex;align-items:center;gap:4px;min-height:40px;min-width:40px;justify-content:center;border-radius:10px;border:1px solid #3b3360;background:#221b3f;color:#eeeaf7;padding:0 10px;font-size:14px}
+.hd-ic:hover{border-color:#6a5ea0}.hd-ic small{color:#a9a1c8;font-size:11px}.hd-ic.baixo{border-color:#ff7a8a}.hd-ic.baixo b{color:#ff9aa5}
+.hd-est{color:#f6b21b;font-weight:700}
+.hd-ic .badge{position:absolute;top:-5px;right:-5px;font:700 10px/1 Inter,sans-serif;font-style:normal;background:var(--accent);color:#fff;border-radius:999px;padding:3px 5px}.hd-ic .badge:empty{display:none}
+.notif-w{position:relative}
+.notif-pan{position:absolute;right:0;top:calc(100% + 8px);z-index:30;width:min(360px,92vw);max-height:60vh;overflow:auto;background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:14px;box-shadow:0 18px 40px rgba(0,0,0,.35);padding:12px}
+.notif-pan h3{font-size:16px;margin-bottom:8px}.notif-pan ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.notif-pan li{display:grid;gap:2px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);font-size:14px}.notif-pan li.nova{border-color:var(--violet);background:color-mix(in srgb,var(--violet) 8%,var(--bg))}
+.notif-pan li small{color:var(--muted);font-size:12px}.notif-pan code{font-weight:700}
+.cred-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:8px 0}
+.cred-n{border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--panel);display:grid;gap:2px}.cred-n small{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.cred-n b{font:700 26px/1.1 Outfit,sans-serif;color:var(--ink)}.cred-n b:has(+span){}.cred-n span{font-size:13px;color:var(--muted)}
+.err-det{white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;background:var(--panel);padding:8px;border-radius:8px}
+@media(max-width:720px){.uc-nome{display:none}}
 `;
   document.head.appendChild(s);
 }

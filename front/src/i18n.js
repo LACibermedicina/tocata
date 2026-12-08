@@ -4,6 +4,39 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  tracks: ['Tracks', 'Tracks', 'Pistas', 'Tracce', 'Pistes'],
+  trackMute: ['Silenciar {t}', 'Mute {t}', 'Silenciar {t}', 'Silenzia {t}', 'Couper {t}'],
+  trackUnmute: ['Ouvir {t}', 'Unmute {t}', 'Activar {t}', 'Riattiva {t}', 'Réactiver {t}'],
+  ex_play: ['Começa a prática da track escolhida; as outras tracks tocam juntas como acompanhamento.', 'Starts practising the chosen track; the other tracks play along as accompaniment.', 'Empieza a practicar la pista elegida; las otras suenan como acompañamiento.', 'Avvia lo studio della traccia scelta; le altre suonano come accompagnamento.', 'Lance la pratique de la piste choisie ; les autres jouent en accompagnement.'],
+  ex_restart: ['Volta ao início do trecho e começa de novo.', 'Goes back to the start of the section and starts again.', 'Vuelve al inicio del fragmento.', 'Torna all’inizio del passaggio.', 'Revient au début du passage.'],
+  ex_speed: ['Toque mais devagar para estudar (40%) ou acima do original (até 130%).', 'Play slower to study (40%) or faster than written (up to 130%).', 'Más lento para estudiar o más rápido que el original.', 'Più lento per studiare o più veloce dell’originale.', 'Plus lent pour étudier ou plus rapide que l’original.'],
+  ex_real: ['A música segue no andamento, como numa apresentação.', 'The music keeps its tempo, like a performance.', 'La música sigue su tempo.', 'La musica segue il suo tempo.', 'La musique garde son tempo.'],
+  ex_wait: ['A música espera você acertar cada nota antes de seguir.', 'The music waits for you to hit each note.', 'La música espera cada nota correcta.', 'La musica aspetta ogni nota giusta.', 'La musique attend chaque note juste.'],
+  ex_fall: ['As notas caem em direção à linha de ataque, com a cor de cada nota.', 'Notes fall towards the hit line, coloured by pitch.', 'Las notas caen hacia la línea.', 'Le note cadono verso la linea.', 'Les notes tombent vers la ligne.'],
+  ex_highway: ['Uma pista por corda (violão, ukulele, violino), com a casa a tocar.', 'One lane per string (guitar, ukulele, violin) with the fret to play.', 'Una pista por cuerda con el traste.', 'Una pista per corda con il tasto.', 'Une piste par corde avec la case.'],
+  ex_staff: ['A partitura com todas as pautas e o cursor sincronizado com o som.', 'The score with all staves and a cursor in sync with the sound.', 'La partitura con el cursor sincronizado.', 'Lo spartito con il cursore sincronizzato.', 'La partition avec le curseur synchronisé.'],
+  ex_guide: ['Toca a sua track junto, como guia. Desligue para tocar sozinho.', 'Plays your track along as a guide. Turn off to play on your own.', 'Suena tu pista como guía.', 'Suona la tua traccia come guida.', 'Joue votre piste comme guide.'],
+  ex_accomp: ['Toca as outras tracks (harmonia, outras vozes). Cada uma pode ser silenciada no alto.', 'Plays the other tracks (harmony, other voices). Each can be muted above.', 'Suenan las otras pistas.', 'Suonano le altre tracce.', 'Joue les autres pistes.'],
+  ex_metro: ['Clique a cada tempo do compasso.', 'A click on every beat.', 'Un clic en cada tiempo.', 'Un clic su ogni tempo.', 'Un clic à chaque temps.'],
+  ex_loop: ['Escolha os compassos a estudar e repita o trecho em loop.', 'Choose the bars to study and repeat them in a loop.', 'Elige los compases y repítelos.', 'Scegli le battute e ripetile.', 'Choisissez les mesures et répétez-les.'],
+  ex_input: ['Como o Tocata ouve você: microfone, teclado MIDI, teclado do computador ou aluno simulado.', 'How Tocata hears you: microphone, MIDI keyboard, computer keyboard or simulated student.', 'Cómo te escucha Tocata.', 'Come ti ascolta Tocata.', 'Comment Tocata vous écoute.'],
+  ex_settings: ['Nível de exigência, nomes das notas, transposição, pautas da partitura e Lá de referência.', 'Strictness, note names, transposition, score staves and reference A.', 'Nivel, nombres, transposición y La de referencia.', 'Livello, nomi, trasposizione e La di riferimento.', 'Niveau, noms, transposition et La de référence.'],
+  ex_track: ['Escolha a track que você vai tocar: o jogo, o dedilhado e a correção passam a ser dela.', 'Choose the track you will play: the game, fingering and feedback follow it.', 'Elige la pista que vas a tocar.', 'Scegli la traccia da suonare.', 'Choisissez la piste à jouer.'],
+  ex_trackMute: ['Silencia ou volta a ouvir esta track no acompanhamento.', 'Mutes or unmutes this track in the accompaniment.', 'Silencia o activa esta pista.', 'Silenzia o riattiva questa traccia.', 'Coupe ou réactive cette piste.'],
+  ex_add: ['PDF, fotos, MusicXML ou MIDI. Vários arquivos da mesma música (melodia, harmonia) podem virar uma música só.', 'PDF, photos, MusicXML or MIDI. Several files of the same song (melody, harmony) can become one song.', 'PDF, fotos, MusicXML o MIDI.', 'PDF, foto, MusicXML o MIDI.', 'PDF, photos, MusicXML ou MIDI.'],
+  ex_select: ['Marque várias músicas para excluir, pôr em pastas ou juntar num concerto.', 'Tick several songs to delete, file into folders or merge into a concert.', 'Marca varias canciones.', 'Seleziona più brani.', 'Cochez plusieurs morceaux.'],
+  ex_shuffle: ['Toca a lista em ordem aleatória.', 'Plays the list in random order.', 'Orden aleatorio.', 'Ordine casuale.', 'Ordre aléatoire.'],
+  ex_practiceThis: ['Abre a estação de prática com a música que está tocando.', 'Opens the practice station with the current song.', 'Abre la práctica con esta canción.', 'Apre lo studio con questo brano.', 'Ouvre la pratique avec ce morceau.'],
+  ex_credits: ['Seu saldo de créditos de uso (tm3d). Cada leitura por IA, arquivo guardado e prática consome um pouco; cada 100 usados vale uma estrela.', 'Your usage credit balance (tm3d). Each AI reading, stored file and practice uses a little; every 100 used earns a star.', 'Tu saldo de créditos (tm3d).', 'Il tuo saldo crediti (tm3d).', 'Votre solde de crédits (tm3d).'],
+  ex_notif: ['Avisos da sua conta: créditos, estrelas e códigos de erro para informar ao suporte.', 'Account notices: credits, stars and error codes to give to support.', 'Avisos de tu cuenta.', 'Avvisi del tuo account.', 'Avis de votre compte.'],
+  notifications: ['Notificações', 'Notifications', 'Notificaciones', 'Notifiche', 'Notifications'],
+  credits: ['Créditos', 'Credits', 'Créditos', 'Crediti', 'Crédits'],
+  sameSongQ: ['Estes {n} arquivos são partes da mesma música?', 'Are these {n} files parts of the same song?', '¿Estos {n} archivos son partes de la misma canción?', 'Questi {n} file sono parti dello stesso brano?', 'Ces {n} fichiers sont-ils des parties du même morceau ?'],
+  sameSongHelp: ['Por exemplo, a melodia numa foto e a harmonia (piano, acompanhamento) em outra, ou um livro de melodias e outro de acompanhamentos. As músicas se encontram pelo título ou número e ficam como tracks da mesma música, tocando juntas.', 'For example the melody in one photo and the harmony in another, or a melody book and an accompaniment book. Songs are matched by title or number and become tracks of the same song.', 'Por ejemplo, la melodía en una foto y la armonía en otra.', 'Ad esempio la melodia in una foto e l’armonia in un’altra.', 'Par exemple la mélodie sur une photo et l’harmonie sur une autre.'],
+  sameSongYes: ['Mesma música (tracks juntas)', 'Same song (tracks together)', 'Misma canción', 'Stesso brano', 'Même morceau'],
+  sameSongNo: ['Músicas separadas', 'Separate songs', 'Canciones separadas', 'Brani separati', 'Morceaux séparés'],
+  projectFiles: ['{n} arquivos · mesma música', '{n} files · same song', '{n} archivos · misma canción', '{n} file · stesso brano', '{n} fichiers · même morceau'],
+  projectWaiting: ['Lendo as partes: {a} de {b} prontas', 'Reading the parts: {a} of {b} ready', 'Leyendo las partes: {a} de {b}', 'Lettura delle parti: {a} di {b}', 'Lecture des parties : {a} sur {b}'],
   practice: ['Estação de prática', 'Practice station', 'Estación de práctica', 'Postazione di studio', 'Station de pratique'],
   fingering3d: ['Dedilhado 3D', '3D fingering', 'Digitación 3D', 'Diteggiatura 3D', 'Doigté 3D'],
   coach: ['Professor', 'Coach', 'Profesor', 'Insegnante', 'Professeur'],
@@ -308,5 +341,6 @@ export function t(key, vars) {
 }
 export function applyI18n(root = document) {
   root.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
-  root.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); el.setAttribute('aria-label', t(el.dataset.i18nTitle)); });
+  // nome acessível; a dica visual (dicas.js) usa o mesmo texto, sem a dica nativa do navegador duplicada
+  root.querySelectorAll('[data-i18n-title]').forEach(el => { el.removeAttribute('title'); el.setAttribute('aria-label', t(el.dataset.i18nTitle)); });
 }
