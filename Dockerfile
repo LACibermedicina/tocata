@@ -16,7 +16,7 @@ COPY --chown=node:node lib/ ./lib/
 COPY --chown=node:node public/ ./public/
 COPY --from=front --chown=node:node /b/index.html ./public/index.html
 # qpdf: divide PDFs longos em lotes de páginas para a leitura por IA
-RUN apk add --no-cache qpdf && mkdir -p /data && chown node:node /data
+RUN apk add --no-cache qpdf poppler-utils && mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000
 VOLUME /data

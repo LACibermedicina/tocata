@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const PORTA = +(process.env.MOCK_OMR_PORT || 3995), B = `http://127.0.0.1:${PORTA}`;
-const reqs = [], lotes = [];
+const reqs = [], lotes = [], grupos = [];
 const NOTAS = '@title Escala\n@meter 4/4\nC4 D4 E4 F4 | G4 A4 B4 C5';
 const srv = http.createServer((rq, rs) => {
   let b = ''; rq.on('data', c => (b += c)); rq.on('end', () => {
@@ -14,6 +14,17 @@ const srv = http.createServer((rq, rs) => {
     // hinário em lotes: responde conforme o trecho de páginas pedido na instrução
     // hinário com marcadores de página: capa, cabeçalho repetido, continuação entre lotes e uma página esquecida
     // hinário real: página do canto e página do piano com o mesmo número, ambas desde o compasso 1; depois o 002
+    // estrutura já dada pelo texto do PDF: devolve canto e piano conforme o papel informado de cada página
+    if (m && m[1] === 'grupos') {
+      const txt = j.contents[0].parts.at(-1).text;
+      const titulo = (txt.match(/"@title ([^"]+)"/) || [])[1];
+      const pags = [...txt.matchAll(/Página (\d+) do arquivo: partitura de (CANTO|PIANO)/g)].map(x => [+x[1], x[2]]);
+      grupos.push({ titulo, pags: pags.map(p => p.join(':')), juntas: /soam JUNTAS/.test(txt) });
+      const out = pags.filter(([n]) => !(titulo === '002' && n === 6 && pags.length > 1)).map(([n, tp]) => tp === 'CANTO'
+        ? `@pagina ${n}\n@compasso 1\n@title qualquer coisa\n@time 4/4\n@key 0\n@tempo 99\n@part Canto\n@clef G\nC4 D4 E4 F4 | G4:w`
+        : `@pagina ${n}\n@compasso 1\n@title ${titulo}\n@part Mão direita\n@clef G\nC4+E4 D4+F4 E4+G4 F4+A4 | G4+B4:w\n@part Mão esquerda\n@clef F\nC3:h G2:h | C3:w`);
+      return env(200, { candidates: [{ content: { parts: [{ text: out.join('\n') }] }, finishReason: 'STOP' }] });
+    }
     if (m && m[1] === 'hinario') {
       const txt = j.contents[0].parts.at(-1).text;
       const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
@@ -192,6 +203,42 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-7', '4 – Hino D | 8']);
         assert.match(pc[0].text, /C4 D4 E4 F4\nG4 G4 G4 G4/); assert.match(pc[1].text, /A4 A4 A4 A4\nB4 B4 B4 B4/);
         assert.ok(!/@pagina|@vazio/.test(r.texto));
+      });
+      // PDF com camada de texto (como o hinário real): capa, prefácio e hinos com título, andamento e letra
+      const pdfTexto = paginas => {
+        const objs = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+        const kids = [];
+        for (const linhas of paginas) {
+          const corpo = linhas.map((l, k) => `BT /F1 12 Tf 60 ${780 - k * 22} Td (${l.replace(/[()\\]/g, '')}) Tj ET`).join('\n');
+          objs.push(`<< /Length ${corpo.length} >>\nstream\n${corpo}\nendstream`);
+          objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objs.length} 0 R >>`);
+          kids.push(`${objs.length} 0 R`);
+        }
+        objs[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
+        let out = '%PDF-1.4\n'; const offs = [];
+        objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+        const x = out.length;
+        out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+        return Buffer.from(out, 'latin1');
+      };
+      const temPdftotext = (() => { try { require('node:child_process').execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); return true; } catch (e) { return false; } })();
+      if (temPdftotext) await t('PDF com texto: estrutura pelo próprio arquivo — capa pulada, título e andamento do PDF, canto e piano juntos, página esquecida relida', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'grupos' });
+        const canto = (n, and) => [n, and, 'Glo ria a ti Pai do U ni ver so', 'No ter re no es cu ro a bis mo', 'Pe re gri no a ma du re ce'];
+        const piano = (n, and) => [n, and, '{', '{'];
+        const pdf = pdfTexto([['Lectorium Rosicrucianum', 'Hinario', '2020'], ['Aos Pianistas', 'As ligaduras entre notas de mesma altura indicam', 'que o numero de silabas varia entre uma estrofe e outra'],
+          canto('001', 'q = 120 | 4X'), piano('001', 'q = 120 | 4X'), canto('002', 'h = 120 | 3X'), piano('002', 'h = 120 | 3X'), canto('005', 'q. = 110 | 3X'), piano('005', 'q. = 110 | 3X')]);
+        grupos.length = 0; const prog = [];
+        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4, aoProgresso: p => prog.push(p.feitas) });
+        assert.deepEqual(grupos.map(g => [g.titulo, g.pags.join(' ')]), [['001', '3:CANTO 4:PIANO'], ['002', '5:CANTO 6:PIANO'], ['002', '6:PIANO'], ['005', '7:CANTO 8:PIANO']]);
+        assert.ok(grupos.every(g => g.pags.length < 2 || g.juntas));
+        assert.equal(r.musicas, 3); assert.deepEqual(r.falhas, []); assert.deepEqual(prog, [0, 4, 6, 8]);
+        const pc = splitPieces(r.texto);
+        assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['001 | 3-4', '002 | 5-6', '005 | 7-8']);
+        const sc = pc.map(p => parseTocata(p.text).score);
+        assert.deepEqual(sc.map(x => x.tempo), [120, 240, 165]); // q = 120; h = 120 → 240 semínimas; q. = 110 → 165
+        for (const x of sc) { assert.deepEqual(x.parts.map(p => p.name), ['Canto', 'Mão direita', 'Mão esquerda']); assert.equal(x.measures, 2); }
+        assert.ok(!/qualquer coisa|@pagina/.test(r.texto)); assert.ok(!/@compasso|@pagina/.test(pc.map(p => p.text).join('\n')));
       });
       await t('hinário canto + piano: o mesmo número em duas páginas vira uma música com as partes juntas, mesmo atravessando lotes', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'hinario' });

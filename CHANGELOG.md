@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.0-alpha — 2026-12-08
+- **Importação estruturada de PDFs com texto (hinários, cancioneiros):** o servidor lê a camada de texto do PDF (`pdftotext`) e monta a estrutura sozinho, sem depender da IA: o número/título no alto de cada página (001, 002 … 200) vira o título da música, páginas seguidas com o mesmo título formam uma música, capa, prefácio e páginas sem partitura são puladas, e cada página é reconhecida como canto (pauta única com letra) ou piano (duas pautas com chave). A IA recebe uma música por vez, já sabendo qual página é o canto e qual é o piano; as duas partes entram juntas, sincronizadas desde o compasso 1 ("Canto", "Mão direita", "Mão esquerda"). O andamento impresso (q = 120, h = 120, q. = 110) é aplicado. Página que a IA deixar de fora é relida sozinha. A leitura pode ser retomada de onde parou.
+- PDFs sem camada de texto (digitalizados) continuam lidos em lotes, como antes.
+- Imagem Docker com `poppler-utils`.
+- Testes: 14 de leitura por IA.
+
 ## v0.8.2-alpha — 2026-12-08
 - **Hinários com canto e piano em páginas separadas:** quando a mesma música (mesmo número/título) aparece em duas páginas seguidas, o Tocata distingue continuação (a numeração dos compassos segue: os compassos são emendados) de outra forma da mesma música (a página recomeça do compasso 1 com outras pautas, como a melodia com a letra numa página e o acompanhamento de piano na seguinte): nesse caso as partes ficam juntas, tocando ao mesmo tempo, e a música aparece como "Canto e piano". O número seguinte (ex.: 002) abre outra música. A IA marca o primeiro compasso de cada página (`@compasso N`).
 - **Som na prática com microfone:** escolher o microfone desligava o "Ouvir a melodia" sem aviso, e o play ficava mudo. Agora a melodia continua (um pouco mais baixa) e aparece a recomendação de usar fone de ouvido.

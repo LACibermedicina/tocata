@@ -48,7 +48,7 @@ jobs:
       - name: Testes da política de senhas
         run: node tests/senha.test.js
       - name: Testes dos provedores de IA (com qpdf para a leitura em lotes)
-        run: sudo apt-get install -y -qq qpdf >/dev/null && node tests/omr.test.js
+        run: sudo apt-get install -y -qq qpdf poppler-utils >/dev/null && node tests/omr.test.js
       - name: Testes de API
         run: |
           DATA_DIR=$RUNNER_TEMP/td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js > $RUNNER_TEMP/srv.log 2>&1 &
