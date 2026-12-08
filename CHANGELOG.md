@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.2-alpha — 2026-12-08
+- **Hinários com canto e piano em páginas separadas:** quando a mesma música (mesmo número/título) aparece em duas páginas seguidas, o Tocata distingue continuação (a numeração dos compassos segue: os compassos são emendados) de outra forma da mesma música (a página recomeça do compasso 1 com outras pautas, como a melodia com a letra numa página e o acompanhamento de piano na seguinte): nesse caso as partes ficam juntas, tocando ao mesmo tempo, e a música aparece como "Canto e piano". O número seguinte (ex.: 002) abre outra música. A IA marca o primeiro compasso de cada página (`@compasso N`).
+- **Som na prática com microfone:** escolher o microfone desligava o "Ouvir a melodia" sem aviso, e o play ficava mudo. Agora a melodia continua (um pouco mais baixa) e aparece a recomendação de usar fone de ouvido.
+- Testes: 20 de música e 13 de leitura por IA.
+
 ## v0.8.1-alpha — 2026-12-08
 - **Som no Safari (Mac, iPhone, iPad):** o áudio passa a ser ligado no primeiro toque ou tecla na página, dentro do próprio gesto. Antes, tocar uma música da biblioteca buscava o texto no servidor antes de ligar o som, e o Safari, considerando que o clique já tinha passado, deixava o áudio mudo. No iPhone/iPad o som também sai com a chave do silencioso ligada. Se o navegador ainda bloquear, aparece um aviso pedindo um toque na tela.
 - **Todas as páginas transcritas:** na leitura em lotes, a IA marca cada página (`@pagina N`); página que faltar na resposta é relida sozinha, em vez de sumir. Instruções mais claras: ler todas as páginas e todas as músicas, título no alto da página, número da página não é número da música.

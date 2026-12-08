@@ -13,6 +13,20 @@ const srv = http.createServer((rq, rs) => {
     let m = rq.url.match(/^\/gemini\/models\/([^:]+):generateContent$/);
     // hinário em lotes: responde conforme o trecho de páginas pedido na instrução
     // hinário com marcadores de página: capa, cabeçalho repetido, continuação entre lotes e uma página esquecida
+    // hinário real: página do canto e página do piano com o mesmo número, ambas desde o compasso 1; depois o 002
+    if (m && m[1] === 'hinario') {
+      const txt = j.contents[0].parts.at(-1).text;
+      const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
+      const fim = +((txt.match(/as páginas \d+ a (\d+)/) || [])[1] || ini);
+      const P = {
+        1: '@compasso 1\n@title 001\n@tempo 120\n@time 4/4\n@key 0\n@part Canto\n@clef G\nC4 D4 E4 F4 | G4:w',
+        2: '@compasso 1\n@title 001\n@part Mão direita\n@clef G\nC4+E4 D4+F4 E4+G4 F4+A4 | G4+B4:w\n@part Mão esquerda\n@clef F\nC3:h G2:h | C3:w',
+        3: '@compasso 1\n@title 002\n@tempo 130\n@time 4/4\n@key 3\n@part Canto\n@clef G\nA4 A4 A4 A4 | E5:w',
+        4: '@compasso 1\n@title 002\n@part Mão direita\n@clef G\nA4+C#5 A4+C#5 A4+C#5 A4+C#5 | E4+A4+E5:w\n@part Mão esquerda\n@clef F\nA2:w | A2:w'
+      };
+      const pags = []; for (let n = ini; n <= fim; n++) pags.push(`@pagina ${n}\n${P[n]}`);
+      return env(200, { candidates: [{ content: { parts: [{ text: pags.join('\n') }] }, finishReason: 'STOP' }] });
+    }
     if (m && m[1] === 'paginas') {
       const txt = j.contents[0].parts.at(-1).text;
       const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
@@ -151,7 +165,7 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
       return Buffer.from(out);
     };
     const { lerEmLotes } = require('../lib/omr.js');
-    const { splitPieces } = await import('../lib/music.mjs');
+    const { splitPieces, parseTocata } = await import('../lib/music.mjs');
     const validar = r => /[A-G][#b]?\d/.test(r.texto);
     if (!temQpdf) console.log('(qpdf ausente: testes de lotes pulados)');
     else {
@@ -178,6 +192,17 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-7', '4 – Hino D | 8']);
         assert.match(pc[0].text, /C4 D4 E4 F4\nG4 G4 G4 G4/); assert.match(pc[1].text, /A4 A4 A4 A4\nB4 B4 B4 B4/);
         assert.ok(!/@pagina|@vazio/.test(r.texto));
+      });
+      await t('hinário canto + piano: o mesmo número em duas páginas vira uma música com as partes juntas, mesmo atravessando lotes', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'hinario' });
+        for (const porLote of [4, 3]) { // em lotes de 3, o 002 fica dividido entre o 1º e o 2º lote
+          const r = await lerEmLotes(pdfDe(4), 'application/pdf', { validar, porLote: porLote === 4 ? 2 : porLote });
+          const pc = splitPieces(r.texto);
+          assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['001 | 1-2', '002 | 3-4'], `lote ${porLote}`);
+          const sc = parseTocata(pc[0].text).score;
+          assert.deepEqual(sc.parts.map(p => p.name), ['Canto', 'Mão direita', 'Mão esquerda']); assert.equal(sc.measures, 2);
+          assert.equal(parseTocata(pc[1].text).score.tempo, 130);
+        }
       });
       await t('retomada: depois de um reinício a leitura continua do último lote salvo', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes' });

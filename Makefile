@@ -10,11 +10,11 @@ public/index.html:
 check:          ## sintaxe do servidor, testes e scripts
 	@for f in server.js lib/*.js tests/*.js; do node --check $$f || exit 1; done
 	@bash -n deploy/setup-vps.sh && bash -n deploy/remote-deploy.sh && bash -n deploy/bootstrap-vps.sh && bash -n deploy/atualizar.sh && sh -n deploy/backup.sh && echo "check ok"
-test-music:     ## parser, juiz, dedilhados, formação, adaptação, fusão, verificação, títulos (19)
+test-music:     ## parser, juiz, dedilhados, formação, adaptação, fusão, verificação, títulos, hinário (20)
 	node tests/music.test.mjs
 test-senha:     ## política de senhas (7)
 	node tests/senha.test.js
-test-omr:       ## provedores de IA (12)
+test-omr:       ## provedores de IA (13)
 	node tests/omr.test.js
 test-api:       ## API, RBAC, LGPD, importações e playlists contra um servidor temporário (IA simulada)
 	@rm -rf /tmp/tocata-td && (DATA_DIR=/tmp/tocata-td PORT=3999 ROOT_PASSWORD=testroot-123456 COOKIE_SECURE=false ANTHROPIC_API_KEY=teste ANTHROPIC_BASE_URL=http://127.0.0.1:3998 node server.js >/tmp/tocata-test.log 2>&1 & echo $$! > /tmp/tocata-test.pid); sleep 1.5

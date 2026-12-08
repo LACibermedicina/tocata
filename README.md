@@ -1,4 +1,4 @@
-# Tocata — partitura em PDF vira playlist e estação de prática · v0.8.1-alpha
+# Tocata — partitura em PDF vira playlist e estação de prática · v0.8.2-alpha
 
 **PROJETO_NOME:** Tocata · **SUBDOMINIO:** tocata.m3d.pro · **Homologação:** tocata.m3d.pro/teste/ · **VPS:** 159.223.22.82 · **Repo:** LACibermedicina/tocata
 
@@ -26,7 +26,7 @@ O aluno anexa o PDF (uma música ou uma coletânea inteira), foto, MusicXML ou M
 node --version          # 22.13+
 make front              # compila a interface em public/index.html (baixa three, pdf.js e esbuild só para o build)
 make run                # http://127.0.0.1:3000  (root / dev-root-123456)
-make test               # 19 de música + 7 de senha + 12 de provedores de IA + 48 de API (IA simulada)
+make test               # 20 de música + 7 de senha + 13 de provedores de IA + 48 de API (IA simulada)
 ```
 O servidor não usa dependências npm (Node puro + `node:sqlite`). A pasta `front/` tem as fontes da interface; o Docker compila tudo sozinho.
 

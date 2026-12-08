@@ -132,7 +132,8 @@ function startPractice(listen = false, { from = null, loop = st.repeat, player =
   transport.bpm = sc.tempo; transport.speed = st.speed; transport.timeSig = sc.timeSig; transport.measureStarts = sc.measureStarts;
   const guideOn = listen || st.guide;
   transport.tracks = [
-    { voice: inst.voice, notes: part.notes, shift: session.shift, gain: 0.85, muted: !guideOn || st.wait },
+    // com microfone, a melodia toca mais baixa (com fone de ouvido, não interfere na detecção)
+    { voice: inst.voice, notes: part.notes, shift: session.shift, gain: st.input === 'mic' && !listen ? 0.5 : 0.85, muted: !guideOn || st.wait },
     ...sc.parts.filter((p, i) => i !== st.partIdx).map(p => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, muted: !st.accomp || st.wait }))
   ];
   transport.metronome = st.metronome && !st.wait;
@@ -618,7 +619,8 @@ function bind() {
   $('#level').addEventListener('change', e => { st.level = e.target.value; store.set('level', st.level); stopAll(true); prepare(); });
   $('#in-select').addEventListener('change', async e => {
     st.input = e.target.value; micStop();
-    if (st.input === 'mic') { audio(); if (await micStart()) { st.guide = false; $('#guide').checked = false; } }
+    // o som continua: antes o "Ouvir a melodia" era desligado sem aviso ao escolher o microfone, e o play ficava mudo
+    if (st.input === 'mic') { audio(); if (await micStart()) setCoach(t('micHeadphones'), 'warn'); }
     if (st.input === 'midi') midiStart();
     $('#keys-help').hidden = st.input !== 'keys';
     $('#lat-ctl').hidden = st.input !== 'mic';

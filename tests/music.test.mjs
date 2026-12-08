@@ -239,4 +239,22 @@ ok('mesma música: título repetido, só o número ou "Hino N" juntam; números 
   assert.deepEqual(t('12', '13'), ['12', '13']);
   assert.deepEqual(t('3/4 Valsa', '3/4 Valsa'), ['3/4 Valsa']);
 });
+ok('hinário: mesma música recomeçando no compasso 1 com outras pautas soa junto; compasso seguindo continua', () => {
+  const t = ['@compasso 1', '@title 001', '@pages 1', '@time 4/4', '@part Canto', '@clef G', 'C4 D4 E4 F4 | G4:w',
+    '@compasso 1', '@title 001', '@pages 2', '@part Mão direita', '@clef G', 'C4+E4 D4+F4 E4+G4 F4+A4 | G4+B4:w', '@part Mão esquerda', '@clef F', 'C3:h G2:h | C3:w',
+    '@compasso 1', '@title 002', '@pages 3', '@part Canto', 'A4 A4 A4 A4', '@compasso 2', '@pages 4', '@part Canto', 'B4 B4 B4 B4'].join('\n');
+  const pc = splitPieces(t);
+  assert.deepEqual(pc.map(p => [p.title, p.pages]), [['001', '1-2'], ['002', '3-4']]);
+  const h1 = parseTocata(pc[0].text).score;
+  assert.deepEqual(h1.parts.map(p => [p.name, p.clef, p.notes.length]), [['Canto', 'G', 5], ['Mão direita', 'G', 10], ['Mão esquerda', 'F', 3]]);
+  assert.equal(h1.measures, 2); assert.equal(detectarFormacao(h1).texto, 'Canto e piano');
+  assert.equal(parseTocata(pc[1].text).score.measures, 2);
+  assert.ok(!/@compasso/.test(pc[0].text + pc[1].text));
+  // a IA repetiu o nome "Canto" na página que recomeça: vira "Canto (2)", paralela, sem emendar no fim
+  const r = splitPieces('@title 7\n@part Canto\nC4 D4 E4 F4\n@compasso 1\n@title 7\n@part Canto\nE4 F4 G4 A4');
+  assert.deepEqual(parseTocata(r[0].text).score.parts.map(p => [p.name, p.notes.length]), [['Canto', 4], ['Canto (2)', 4]]);
+  assert.equal(parseTocata(r[0].text).score.measures, 1);
+  // sem @compasso, o comportamento antigo vale (continuação emenda)
+  assert.equal(parseTocata(splitPieces('@title 8\n@part M\nC4 D4 E4 F4\n@title 8\n@part M\nG4 A4 B4 C5')[0].text).score.measures, 2);
+});
 console.log(`\n${n} testes de música ok`);
