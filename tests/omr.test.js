@@ -12,6 +12,25 @@ const srv = http.createServer((rq, rs) => {
     // Gemini: modelo "sobrecarregado" dá 503; "ruim" dá 401; "longo" corta na 1ª rodada
     let m = rq.url.match(/^\/gemini\/models\/([^:]+):generateContent$/);
     // hinário em lotes: responde conforme o trecho de páginas pedido na instrução
+    // hinário com marcadores de página: capa, cabeçalho repetido, continuação entre lotes e uma página esquecida
+    if (m && m[1] === 'paginas') {
+      const txt = j.contents[0].parts.at(-1).text;
+      const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
+      const fim = +((txt.match(/as páginas \d+ a (\d+)/) || [])[1] || ini);
+      lotes.push({ ini, fim, anterior: (txt.match(/terminou na música "([^"]+)"/) || [])[1] || null });
+      const P = {
+        1: '@vazio',
+        2: '@title 1 – Hino A\n@part Canto\nC4 D4 E4 F4',
+        3: '@title 1\n@part Canto\nG4 G4 G4 G4',
+        4: '@title 2 – Hino B\n@pages 4\n@part Canto\nA4 A4 A4 A4',
+        5: '@part Canto\nB4 B4 B4 B4',
+        6: '@title 3 – Hino C\n@part Canto\nC5 C5 C5 C5',
+        7: '@title 3 – Hino C\n@part Canto\nD5 D5 D5 D5',
+        8: '@title 4 – Hino D\n@part Canto\nE5 E5 E5 E5', 9: '@vazio', 10: '@vazio'
+      };
+      const pags = []; for (let n = ini; n <= fim; n++) if (!(n === 6 && fim > ini)) pags.push(`@pagina ${n}\n${P[n]}`); // no lote, a IA "esquece" a página 6
+      return env(200, { candidates: [{ content: { parts: [{ text: pags.join('\n') }] }, finishReason: 'STOP' }] });
+    }
     if (m && m[1].startsWith('lotes')) {
       const txt = j.contents[0].parts.at(-1).text, pdf = Buffer.from(j.contents[0].parts[0].inline_data.data, 'base64');
       const ini = +(txt.match(/a 1ª página do trecho é a página (\d+)/) || [])[1];
@@ -147,6 +166,18 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         const pc = splitPieces(r.texto);
         assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-8']);
         assert.match(pc[1].text, /G4 G4 G4 G4\nA4 A4 A4 A4/);
+      });
+      await t('hinário com marcadores de página: página esquecida é relida; cabeçalho repetido e continuação ficam na mesma música', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'paginas' });
+        lotes.length = 0;
+        const r = await lerEmLotes(pdfDe(10), 'application/pdf', { validar, porLote: 4 });
+        assert.deepEqual(lotes.map(l => [l.ini, l.fim]), [[1, 4], [5, 8], [6, 6], [9, 10]]); // a 6 foi relida sozinha
+        assert.equal(lotes[2].anterior, '2 – Hino B');
+        assert.deepEqual(r.falhas, []);
+        const pc = splitPieces(r.texto);
+        assert.deepEqual(pc.map(p => `${p.title} | ${p.pages}`), ['1 – Hino A | 2-3', '2 – Hino B | 4-5', '3 – Hino C | 6-7', '4 – Hino D | 8']);
+        assert.match(pc[0].text, /C4 D4 E4 F4\nG4 G4 G4 G4/); assert.match(pc[1].text, /A4 A4 A4 A4\nB4 B4 B4 B4/);
+        assert.ok(!/@pagina|@vazio/.test(r.texto));
       });
       await t('retomada: depois de um reinício a leitura continua do último lote salvo', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'lotes' });

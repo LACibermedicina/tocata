@@ -39,9 +39,28 @@ function audio() {
     synth = new Synth(actx); synth.a4 = st.a4;
     transport = new Transport(synth);
   }
-  if (actx.state === 'suspended') actx.resume();
+  if (actx.state === 'suspended' || actx.state === 'interrupted') actx.resume().catch(() => {});
   return actx;
 }
+// Safari (Mac e iOS) só libera o som se o áudio for ligado DENTRO de um gesto. Tocar uma música da biblioteca busca o
+// texto no servidor antes de começar, e essa espera faz o Safari achar que o clique já passou: som mudo.
+// Por isso o áudio é ligado no primeiro toque/tecla em qualquer lugar da página (e de novo se o sistema o suspender).
+function liberarAudio() {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; // iOS: toca mesmo no modo silencioso
+  } catch (e) { /* navegador sem audioSession */ }
+  const c = audio();
+  if (!c.__liberado) {
+    // um quadro de silêncio dentro do gesto destrava a saída no iOS
+    const b = c.createBuffer(1, 1, 22050), s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0);
+    c.__liberado = true;
+  }
+}
+const GESTOS = ['pointerdown', 'keydown', 'touchend'];
+const aoGesto = () => { if (!actx || actx.state !== 'running' || !actx.__liberado) liberarAudio(); };
+GESTOS.forEach(ev => document.addEventListener(ev, aoGesto, { capture: true, passive: true }));
+// som bloqueado na hora de tocar: avisa e tenta de novo no próximo toque
+function somBloqueado() { if (actx && actx.state !== 'running') { setCoach(t('audioBlocked'), 'bad'); return true; } return false; }
 
 // ---------- partitura ----------
 // song: { id, title, composer, kind, ... } da biblioteca; text: notação Tocata
@@ -100,6 +119,7 @@ function defaultCoach() {
 // ---------- prática ----------
 function startPractice(listen = false, { from = null, loop = st.repeat, player = false } = {}) {
   audio();
+  setTimeout(somBloqueado, 400); // se o sistema ainda não liberou o som, diz como liberar
   stopAll(true);
   if (!session) prepare();
   session.pausedBeat = undefined;

@@ -229,4 +229,14 @@ D3+Bb2 C3+C3 F3+D3 F3+F2`;
   const tk = tokensDoTexto('@part X\nC4  D4:h | E4').parts[0].measures;
   assert.deepEqual(tk.map(m => m.tokens.map(t => [t.col, t.len, t.dur])), [[[0, 2, 1], [4, 4, 2]], [[11, 2, 1]]]);
 });
+ok('mesma música: título repetido, só o número ou "Hino N" juntam; números iguais com nomes diferentes não', () => {
+  const t = (...ts) => splitPieces(ts.map((x, i) => `@title ${x}\n@part M\nC4 D4 E4 F4`).join('\n')).map(p => p.title);
+  assert.deepEqual(t('12', '12 – Castelo Forte'), ['12 – Castelo Forte']);
+  assert.deepEqual(t('12 – Castelo Forte', 'Castelo forte', '12'), ['12 – Castelo Forte']);
+  assert.deepEqual(t('Castelo Forte', 'Outro hino'), ['Castelo Forte', 'Outro hino']);
+  assert.deepEqual(t('Hino 5', '5. Saudosa Lembrança'), ['5. Saudosa Lembrança']);
+  assert.deepEqual(t('12 – A', '12 – B'), ['12 – A', '12 – B']);
+  assert.deepEqual(t('12', '13'), ['12', '13']);
+  assert.deepEqual(t('3/4 Valsa', '3/4 Valsa'), ['3/4 Valsa']);
+});
 console.log(`\n${n} testes de música ok`);

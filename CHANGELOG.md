@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.1-alpha — 2026-12-08
+- **Som no Safari (Mac, iPhone, iPad):** o áudio passa a ser ligado no primeiro toque ou tecla na página, dentro do próprio gesto. Antes, tocar uma música da biblioteca buscava o texto no servidor antes de ligar o som, e o Safari, considerando que o clique já tinha passado, deixava o áudio mudo. No iPhone/iPad o som também sai com a chave do silencioso ligada. Se o navegador ainda bloquear, aparece um aviso pedindo um toque na tela.
+- **Todas as páginas transcritas:** na leitura em lotes, a IA marca cada página (`@pagina N`); página que faltar na resposta é relida sozinha, em vez de sumir. Instruções mais claras: ler todas as páginas e todas as músicas, título no alto da página, número da página não é número da música.
+- **Continuação na página seguinte:** página que começa sem título, ou que repete no alto o título ou o número da música anterior, continua a mesma música ("12", "Hino 12", "12 – Castelo Forte" e "Castelo Forte" seguidos juntam; números iguais com nomes diferentes, não).
+- Testes: 19 de música e 12 de leitura por IA.
+
 ## v0.8.0-alpha — 2026-12-07
 - **Partitura sincronizada com o áudio:** o cursor desconta a latência de saída do som (alto-falante, Bluetooth), então o ponto de execução na tela corresponde ao que se ouve.
 - **Partitura completa na prática:** todas as pautas da música (claves, armadura, acordes inteiros), com a parte escolhida destacada e as notas tocadas coloridas pelo acerto. "Pautas na partitura" permite isolar a parte escolhida ou só a voz que se toca.
