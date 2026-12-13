@@ -176,7 +176,7 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
       return Buffer.from(out);
     };
     const { lerEmLotes } = require('../lib/omr.js');
-    const { splitPieces, parseTocata } = await import('../lib/music.mjs');
+    const { splitPieces, parseTocata, tracksDe } = await import('../lib/music.mjs');
     const validar = r => /[A-G][#b]?\d/.test(r.texto);
     if (!temQpdf) console.log('(qpdf ausente: testes de lotes pulados)');
     else {
@@ -206,12 +206,13 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
       });
       // PDF com camada de texto (como o hinário real): capa, prefácio e hinos com título, andamento e letra
       const pdfTexto = paginas => {
-        const objs = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+        const objs = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'];
         const kids = [];
         for (const linhas of paginas) {
-          const corpo = linhas.map((l, k) => `BT /F1 12 Tf 60 ${780 - k * 22} Td (${l.replace(/[()\\]/g, '')}) Tj ET`).join('\n');
+          // linha: texto (Helvetica 12) ou { t, s } em negrito de tamanho s (título); y: { t, y } posição própria
+          const corpo = linhas.map((l, k) => { const o = typeof l === 'string' ? { t: l } : l; return `BT /F${o.s ? 2 : 1} ${o.s || 12} Tf ${o.x ?? 60} ${o.y ?? 780 - k * 22} Td (${o.t.replace(/[()\\]/g, '')}) Tj ET`; }).join('\n');
           objs.push(`<< /Length ${corpo.length} >>\nstream\n${corpo}\nendstream`);
-          objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objs.length} 0 R >>`);
+          objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${objs.length} 0 R >>`);
           kids.push(`${objs.length} 0 R`);
         }
         objs[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
@@ -239,6 +240,27 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         assert.deepEqual(sc.map(x => x.tempo), [120, 240, 165]); // q = 120; h = 120 → 240 semínimas; q. = 110 → 165
         for (const x of sc) { assert.deepEqual(x.parts.map(p => p.name), ['Canto', 'Mão direita', 'Mão esquerda']); assert.equal(x.measures, 2); }
         assert.ok(!/qualquer coisa|@pagina/.test(r.texto)); assert.ok(!/@compasso|@pagina/.test(pc.map(p => p.text).join('\n')));
+      });
+      if (temPdftotext) await t('PDF com texto: título em negrito no alto agrupa as páginas; letra por sistema e piano como uma track de duas pautas', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'grupos' });
+        const titulo = (t2) => ({ t: t2, s: 20, x: 220, y: 800 });
+        const canto = (tt, sis) => [titulo(tt), 'q = 90', ...sis.flatMap((l, k) => [{ t: l, y: 700 - k * 160 }, { t: 'segunda estrofe que nao vale aqui', y: 680 - k * 160 }])];
+        const piano = tt => [titulo(tt), 'q = 90', '{', '{'];
+        const semTitulo = () => ['q = 90', '{', '{'];
+        const pdf = pdfTexto([['Indice', 'Ave Maria 1', 'Castelo Forte 3'],
+          canto('Ave Maria', ['A - ve Ma - ri - a cheia de graca', 'ben - di - ta sois vos entre as mulheres']), piano('Ave Maria'), semTitulo(),
+          canto('Castelo Forte', ['Cas - te - lo for - te e nos - so Deus']), piano('Castelo Forte')]);
+        grupos.length = 0; reqs.length = 0;
+        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4 });
+        assert.deepEqual(grupos.map(g => [g.titulo, g.pags.join(' ')]), [['Ave Maria', '2:CANTO 3:PIANO 4:PIANO'], ['Castelo Forte', '5:CANTO 6:PIANO']]);
+        const prompt = reqs.map(q => q.j?.contents?.[0]?.parts?.at(-1)?.text || '').find(x => /"@title Ave Maria"/.test(x));
+        assert.match(prompt, /sistema 1: A-ve Ma-ri-a cheia de graca/); assert.match(prompt, /sistema 2: ben-di-ta sois vos entre as mulheres/);
+        assert.match(prompt, /2 estrofes, use só a 1ª/); assert.doesNotMatch(prompt, /sistema 3/);
+        assert.match(prompt, /@track Piano/);
+        const pc = splitPieces(r.texto);
+        assert.deepEqual(pc.map(p => p.title), ['Ave Maria', 'Castelo Forte']);
+        const sc = parseTocata(pc[1].text).score;
+        assert.deepEqual(tracksDe(sc).map(tk => [tk.nome, tk.partes.length]), [['Canto', 1], ['Piano', 2]]);
       });
       await t('hinário canto + piano: o mesmo número em duas páginas vira uma música com as partes juntas, mesmo atravessando lotes', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'hinario' });

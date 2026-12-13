@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.11.0-alpha — 2026-12-13
+- **Músicas separadas pelo título impresso no alto da página:** além do texto, o servidor lê o leiaute do PDF (`pdftohtml -xml`: fonte, tamanho e negrito de cada texto). O título de cada música é o texto maior — de preferência em negrito — no alto da página (número ou nome: "001", "Ave Maria"); páginas seguidas com o mesmo título, ou sem título (continuação), formam a mesma música. Números quebrados pelo espaçamento das letras ("1" + "15") voltam a ser "115". No hinário de teste: 196 músicas, todas canto + piano; capa e "Aos Pianistas" puladas.
+- **Letra do canto no compasso certo:** a letra impressa em cada página de canto é extraída do PDF (1ª estrofe, um trecho por sistema de pautas, com as sílabas separadas por hífen) e vai junto para a IA, que põe uma sílaba por nota no compasso em que é cantada, sem inventar nem pular sílabas. A letra aparece embaixo da pauta do canto na partitura, também quando a track escolhida é outra.
+- **Uma track por instrumento:** cada pauta vira uma track (canto, violino, flauta…), e o piano (também órgão e harpa) une as duas pautas numa track só (`@track Piano`), com a chave ligando as pautas na partitura. Escolhendo a track Piano, pratica-se com as duas mãos (o instrumento passa a ser o piano, na altura escrita); as outras tracks acompanham e cada uma pode ser silenciada. Partituras antigas com "Mão direita"/"Mão esquerda" já se juntam na track Piano.
+- Testes: 21 de música, 15 de leitura por IA.
+
 ## v0.10.0-alpha — 2026-12-08
 - **Erros sem detalhes do sistema para o usuário:** falhas de leitura por IA, de importação e erros internos não mostram mais provedor, chave, modelo ou mensagem técnica. O usuário vê só o código do erro (ex.: `E00042`), também numa notificação; o detalhe fica no log de erros, que o administrador consulta pelo código em Conta → Erros do sistema (e marca como resolvido). Cada administrador recebe a notificação com o mesmo código. Quais provedores de IA estão configurados só o administrador vê.
 - **Notificações:** sino no alto da tela, com o número de avisos novos (erros com código, créditos, estrelas).

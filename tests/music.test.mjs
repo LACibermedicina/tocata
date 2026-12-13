@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto, tracksDe, parteDaTrack } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -256,5 +256,15 @@ ok('hinário: mesma música recomeçando no compasso 1 com outras pautas soa jun
   assert.equal(parseTocata(r[0].text).score.measures, 1);
   // sem @compasso, o comportamento antigo vale (continuação emenda)
   assert.equal(parseTocata(splitPieces('@title 8\n@part M\nC4 D4 E4 F4\n@title 8\n@part M\nG4 A4 B4 C5')[0].text).score.measures, 2);
+});
+ok('tracks: o piano une as duas pautas numa track; @track explícito; letra preservada no canto', () => {
+  const { score } = parseTocata('@title 001\n@part Canto\nC4:q_Gló D4:q_ria E4:h\n@part Mão direita\nE4+G4:w\n@part Mão esquerda\n@clef F\nC3:w\n@part Órgão\n@track Órgão\nC4:w\n@part Pedal\n@track Órgão\n@clef F\nC2:w\n@part Violino\nG4:w');
+  assert.deepEqual(tracksDe(score).map(t => [t.nome, t.partes]), [['Canto', [0]], ['Piano', [1, 2]], ['Órgão', [3, 4]], ['Violino', [5]]]);
+  const pi = parteDaTrack(score, tracksDe(score)[1]);
+  assert.deepEqual(pi.notes.map(n => n.midi), [67, 64, 48]); assert.deepEqual(pi.pautas, [1, 2]);
+  assert.deepEqual(score.parts[0].notes.map(n => n.lyric || ''), ['Gló', 'ria', '']);
+  const txt = toTocata(score);
+  assert.match(txt, /@part Pedal\n@clef F\n@track Órgão/); assert.match(txt, /C4_Gló D4_ria/);
+  assert.deepEqual(tracksDe(parseTocata('@part Piano MD\nC4:w\n@part Piano ME\nC3:w').score).map(t => t.nome), ['Piano']);
 });
 console.log(`\n${n} testes de música ok`);

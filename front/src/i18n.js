@@ -4,6 +4,7 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  staves: ['{n} pautas', '{n} staves', '{n} pentagramas', '{n} pentagrammi', '{n} portées'],
   tracks: ['Tracks', 'Tracks', 'Pistas', 'Tracce', 'Pistes'],
   trackMute: ['Silenciar {t}', 'Mute {t}', 'Silenciar {t}', 'Silenzia {t}', 'Couper {t}'],
   trackUnmute: ['Ouvir {t}', 'Unmute {t}', 'Activar {t}', 'Riattiva {t}', 'Réactiver {t}'],

@@ -1,5 +1,5 @@
 // Tocata — aplicação v0.2: seções (Biblioteca, Praticar, Progresso, Ajuda), player e estação de prática
-import { parseTocata, melodyLine, octaveFit, partRange, measureRange, midiName, hzToMidi, detectarFormacao, CLEF_SYMBOL } from './music.js';
+import { parseTocata, melodyLine, octaveFit, partRange, measureRange, midiName, hzToMidi, detectarFormacao, CLEF_SYMBOL, tracksDe, parteDaTrack } from './music.js';
 import { DEMOS } from './demos.js';
 import { INSTRUMENTS, INSTRUMENT_ORDER, fingeringFor, RECORDER_HOLES, FLUTE_KEY_NAMES, SAX_KEY_NAMES, CLAR_KEY_NAMES } from './instruments.js';
 import { Synth, Transport, renderWav } from './synth.js';
@@ -73,7 +73,9 @@ function loadSong(song, text) {
   if (song?.title) score.title = song.title;
   if (srv) srv.markLoaded(song && /^\d+$/.test(song.id) ? song.id : null);
   st.score = score; st.text = text; st.song = song || null;
-  st.partIdx = 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1; st.mudas = new Set();
+  // tracks: pautas do mesmo instrumento juntas (o piano une as duas pautas numa track só)
+  st.tracks = tracksDe(score); st.trk = 0; st.trkPart = null;
+  st.partIdx = st.tracks[0]?.partes[0] ?? 0; st.loopA = 1; st.loopB = score.measures; st.transpose = 0; st.speed = 1; st.mudas = new Set();
   // adaptação feita para um instrumento (@instrument): a prática já abre nele, sem mudar a preferência salva
   const instDaMusica = INSTRUMENTS[score.instrument] ? score.instrument : INSTRUMENTS[score.parts[0]?.instrument] ? score.parts[0].instrument : null;
   if (instDaMusica && instDaMusica !== st.instId) { st.instId = instDaMusica; $('#inst').value = st.instId; ajustarVista(); }
@@ -82,22 +84,31 @@ function loadSong(song, text) {
   prepare();
   return errors;
 }
-function currentPart() { return st.score.parts[st.partIdx] || st.score.parts[0]; }
+// a track escolhida: uma pauta, ou as duas pautas do piano somadas numa parte só
+function currentPart() {
+  const tk = st.tracks?.[st.trk];
+  if (!tk) return st.score.parts[st.partIdx] || st.score.parts[0];
+  if (!st.trkPart || st.trkPart.__trk !== st.trk) st.trkPart = Object.assign(parteDaTrack(st.score, tk), { __trk: st.trk });
+  return st.trkPart;
+}
+const membros = () => new Set(st.tracks?.[st.trk]?.partes || [st.partIdx]);
 function prepare() {
   const sc = st.score, inst = INSTRUMENTS[st.instId], part = currentPart();
-  const shift = octaveFit(partRange(part), inst) + st.transpose;
+  // track de piano (duas pautas) tocada no piano: as notas ficam na altura escrita, sem mudar de oitava
+  const shift = (part.pautas?.length > 1 && inst.poly ? 0 : octaveFit(partRange(part), inst)) + st.transpose;
   const all = melodyLine(part, shift);
   const fings = fingeringFor(st.instId, all);
   all.forEach((n, i) => { n.fing = fings[i]; });
   const [sA, sB] = measureRange(sc, st.loopA, st.loopB);
   const targets = all.filter(n => n.start >= sA - 1e-6 && n.start < sB - 1e-6);
-  const others = sc.parts.filter((p, i) => i !== st.partIdx).flatMap(p => p.notes);
+  const mem = membros();
+  const others = sc.parts.filter((p, i) => !mem.has(i)).flatMap(p => p.notes);
   const bps = sc.tempo * st.speed / 60;
   judge = new Judge(targets, { level: st.level, wait: st.wait, bps, octaveOk: inst.id === 'voice' });
   judge.on(onJudge);
   session = { shift, all, targets, others, sA, sB, bps, sim: null, simIdx: 0, iter: 0, cur: null, next: null, waitBeat: sA, lastT: performance.now(), done: false };
   const view = st.view === 'highway' && !inst.strings ? 'fall' : st.view;
-  stage.setup({ targets, others: others.map(n => ({ ...n })), instId: st.instId, score: sc, mode: view, names: st.names === 'en' ? 'en' : 'solf', transpDisplay: inst.transp ? -inst.transp : 0, staffShow: st.staffShow, partIdx: st.partIdx, shift });
+  stage.setup({ targets, others: others.map(n => ({ ...n })), instId: st.instId, score: sc, mode: view, names: st.names === 'en' ? 'en' : 'solf', transpDisplay: inst.transp ? -inst.transp : 0, staffShow: st.staffShow, partIdx: st.partIdx, partes: [...mem], shift });
   $('#staff-show-ctl').hidden = view !== 'staff';
   const r = partRange(part);
   fing3d.setInstrument(st.instId, [r[0] + shift, r[1] + shift]);
@@ -136,7 +147,7 @@ function startPractice(listen = false, { from = null, loop = st.repeat, player =
   transport.tracks = [
     // com microfone, a melodia toca mais baixa (com fone de ouvido, não interfere na detecção)
     { voice: inst.voice, notes: part.notes, shift: session.shift, gain: st.input === 'mic' && !listen ? 0.5 : 0.85, muted: !guideOn || st.wait },
-    ...sc.parts.map((p, i) => ({ p, i })).filter(({ i }) => i !== st.partIdx).map(({ p, i }) => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, parte: i, muted: !st.accomp || st.wait || st.mudas.has(i) }))
+    ...sc.parts.map((p, i) => ({ p, i })).filter(({ i }) => !membros().has(i)).map(({ p, i }) => ({ voice: vozDa(p), notes: p.notes, shift: 0, gain: 0.45, parte: i, muted: !st.accomp || st.wait || st.mudas.has(i) }))
   ];
   transport.metronome = st.metronome && !st.wait;
   transport.loop = loop ? [session.sA, session.sB] : null;
@@ -480,7 +491,8 @@ function applyTrack(trk, listen) {
 async function exportTrack(trk) {
   const sc = st.score, inst = INSTRUMENTS[st.instId];
   const range = measureRange(sc, trk.a, trk.b);
-  const tracks = sc.parts.map((p, i) => ({ voice: i === st.partIdx ? inst.voice : vozDa(p), notes: p.notes, shift: i === st.partIdx ? session.shift : 0, gain: i === st.partIdx ? 0.85 : 0.45, muted: (trk.mode === 'along' && i === st.partIdx) || (trk.mode === 'melody' && i !== st.partIdx) }));
+  const mem = membros();
+  const tracks = sc.parts.map((p, i) => ({ voice: mem.has(i) ? inst.voice : vozDa(p), notes: p.notes, shift: mem.has(i) ? session.shift : 0, gain: mem.has(i) ? 0.85 : 0.45, muted: (trk.mode === 'along' && mem.has(i)) || (trk.mode === 'melody' && !mem.has(i)) }));
   setCoach('Gerando áudio…', 'info');
   const blob = await renderWav(tracks, sc.tempo, trk.speed, range, trk.mode === 'along', sc.timeSig, sc.measureStarts);
   const filename = `${sc.title} - ${trk.title}.wav`.replace(/[\\/:*?"<>|]/g, '');
@@ -570,22 +582,22 @@ function ajustarVista() {
 function renderPartSelect() {
   const sel = $('#part');
   const claves = new Map(detectarFormacao(st.score).pautas.map(x => [x.nome, x.clave]));
-  sel.innerHTML = st.score.parts.map((p, i) => `<option value="${i}">${claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] + ' ' : ''}${esc(p.name)}</option>`).join('');
-  sel.value = st.partIdx;
-  renderTrackBar(claves);
+  const rot = tk => tk.partes.map(i => st.score.parts[i]).map(p => claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] : '').join('') + ' ' + tk.nome;
+  sel.innerHTML = st.tracks.map((tk, k) => `<option value="${k}">${esc(rot(tk).trim())}</option>`).join('');
+  sel.value = st.trk;
+  renderTrackBar(rot);
 }
-// tracks: cada parte da música (canto, mão direita, mão esquerda, harmonia…) é uma track; escolhe-se a que se pratica
-// e as outras tocam juntas como acompanhamento, cada uma podendo ser silenciada
-function renderTrackBar(claves) {
+// tracks: cada instrumento da música é uma track (o canto, o violino; o piano une as duas pautas numa só);
+// escolhe-se a que se pratica e as outras tocam juntas como acompanhamento, cada uma podendo ser silenciada
+function renderTrackBar(rot) {
   const bar = $('#trk-bar');
-  const ps = st.score.parts;
-  if (ps.length < 2) { bar.innerHTML = ''; return; }
+  if ((st.tracks || []).length < 2) { bar.innerHTML = ''; return; }
   const SPK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" fill="currentColor"/></svg>';
   const MUD = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zm13.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z" fill="currentColor"/></svg>';
-  bar.innerHTML = `<span class="trk-lbl" data-i18n="tracks">${esc(t('tracks'))}</span>` + ps.map((p, i) => {
-    const sel = i === st.partIdx, muda = !sel && st.mudas.has(i);
-    const nome = `${claves.has(p.name) ? CLEF_SYMBOL[claves.get(p.name)] + ' ' : ''}${p.name}`;
-    return `<span class="trk-c${muda ? ' mudo' : ''}"><button class="tk-sel" data-tk="${i}" aria-pressed="${sel}" data-explica="ex_track">${esc(nome)}</button>${sel ? '' : `<button class="tk-mute" data-mute="${i}" aria-pressed="${muda}" aria-label="${esc(t(muda ? 'trackUnmute' : 'trackMute', { t: p.name }))}" data-explica="ex_trackMute">${muda ? MUD : SPK}</button>`}</span>`;
+  bar.innerHTML = `<span class="trk-lbl" data-i18n="tracks">${esc(t('tracks'))}</span>` + st.tracks.map((tk, k) => {
+    const sel = k === st.trk, muda = !sel && tk.partes.every(i => st.mudas.has(i));
+    const pautas = tk.partes.length > 1 ? ` <small>${esc(t('staves', { n: tk.partes.length }))}</small>` : '';
+    return `<span class="trk-c${muda ? ' mudo' : ''}"><button class="tk-sel" data-tk="${k}" aria-pressed="${sel}" data-explica="ex_track">${esc(rot(tk).trim())}${pautas}</button>${sel ? '' : `<button class="tk-mute" data-mute="${k}" aria-pressed="${muda}" aria-label="${esc(t(muda ? 'trackUnmute' : 'trackMute', { t: tk.nome }))}" data-explica="ex_trackMute">${muda ? MUD : SPK}</button>`}</span>`;
   }).join('');
 }
 function updateLoopBadge() {
@@ -621,9 +633,11 @@ function bind() {
   $('#btn-restart').addEventListener('click', () => { stopAll(true); prepare(); startPractice(false); });
   $('#inst').addEventListener('change', e => { st.instId = e.target.value; store.set('inst', st.instId); stopAll(true); const iv = INSTRUMENTS[st.instId]; if (st.view === 'highway' && !iv.strings) setView('fall'); else if (iv.strings && st.view === 'fall' && iv.view === 'frets') setView('highway'); else prepare(); });
   $('#part').addEventListener('change', e => {
-    st.partIdx = +e.target.value; stopAll(true);
-    // partitura de concerto: a parte escolhida já diz o instrumento
-    const pi = st.score.parts[st.partIdx]?.instrument;
+    st.trk = +e.target.value; st.trkPart = null; st.partIdx = st.tracks[st.trk]?.partes[0] ?? 0; stopAll(true);
+    st.tracks[st.trk]?.partes.forEach(i => st.mudas.delete(i));
+    // partitura de concerto: a track escolhida já diz o instrumento; as duas pautas do piano → piano
+    const tk = st.tracks[st.trk];
+    const pi = st.score.parts[st.partIdx]?.instrument || (tk?.partes.length > 1 && /piano|teclado|[óo]rg[ãa]o|cravo/i.test(tk.nome) && INSTRUMENTS.piano ? 'piano' : null);
     if (INSTRUMENTS[pi] && pi !== st.instId) { st.instId = pi; $('#inst').value = pi; ajustarVista(); }
     renderPartSelect(); renderStudy(); prepare();
   });
@@ -635,13 +649,13 @@ function bind() {
   ['#loop-a', '#loop-b'].forEach(s => $(s).addEventListener('change', updateLoopBadge));
   $('#trk-bar').addEventListener('click', e => {
     const sel = e.target.closest('[data-tk]'), mu = e.target.closest('[data-mute]');
-    if (sel && +sel.dataset.tk !== st.partIdx) { const s = $('#part'); s.value = sel.dataset.tk; st.mudas.delete(+sel.dataset.tk); s.dispatchEvent(new Event('change')); return; }
+    if (sel && +sel.dataset.tk !== st.trk) { const s = $('#part'); s.value = sel.dataset.tk; s.dispatchEvent(new Event('change')); return; }
     if (mu) {
-      const i = +mu.dataset.mute;
-      if (st.mudas.has(i)) st.mudas.delete(i); else st.mudas.add(i);
-      if (transport) transport.tracks.forEach(tr => { if (tr.parte === i) tr.muted = !st.accomp || st.wait || st.mudas.has(i); });
-      renderTrackBar(new Map(detectarFormacao(st.score).pautas.map(x => [x.nome, x.clave])));
-      $(`#trk-bar [data-mute="${i}"]`)?.focus();
+      const k = +mu.dataset.mute, ps = st.tracks[k].partes, calar = !ps.every(i => st.mudas.has(i));
+      ps.forEach(i => calar ? st.mudas.add(i) : st.mudas.delete(i));
+      if (transport) transport.tracks.forEach(tr => { if (ps.includes(tr.parte)) tr.muted = !st.accomp || st.wait || st.mudas.has(tr.parte); });
+      renderPartSelect();
+      $(`#trk-bar [data-mute="${k}"]`)?.focus();
     }
   });
   $$('[name=mode]').forEach(r => r.addEventListener('change', e => { st.wait = e.target.value === 'wait'; stopAll(true); prepare(); }));

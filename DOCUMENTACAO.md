@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.10.0-alpha)
+# Tocata — documentação técnica (v0.11.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -172,3 +172,10 @@ Consentimento versionado (`2026-12-01`) gravado no cadastro ou no aceite do conv
 **Projetos (melodia + harmonia).** `POST /api/importacoes` com `X-Projeto` (8–40 caracteres), `X-Projeto-Total` e `X-Projeto-Ordem`. Cada parte é lida sozinha e guarda o texto em `importacoes.resultado`; quando todas terminam (lidas ou com erro), `fecharProjeto` junta com `juntarPartes()` (lib/music.mjs): arquivos com uma música cada viram uma música; com várias, casam pelo título/número (`mesmaMusica`, números comparados como número). As partes dos arquivos seguintes entram com `@compasso 1` (paralelas). As músicas ficam na primeira parte lida; `GET /api/importacoes/:id` de qualquer parte devolve o estado do conjunto (`projeto.partes`). Reler relê todas as partes.
 
 **Interface.** `front/src/dicas.js`: rótulo ao passar o mouse/focar (350 ms) e explicação com seta (`data-explica`, 1,5 s); abre e fecha os painéis `.pop` da barra de prática. A barra de tracks (`#trk-bar`) substitui o seletor de parte (que continua oculto, como fonte do estado); `st.mudas` silencia tracks do acompanhamento.
+
+
+## v0.11 — título pelo leiaute, letra por sistema, tracks por instrumento
+
+**Leiaute (`leiauteDoXml`).** `pdftohtml -xml -i` (poppler-utils; `PDFTOHTML_BIN` muda o caminho) dá, para cada texto, posição, fonte e tamanho (negrito pela família da fonte ou `<b>`). Fontes musicais (Opus, Maestro, Petrucci, Bravura…) e glifos são ignorados. Título = maior fonte no alto (28% superiores) da página, acima de 1,15× o tamanho do corpo do texto, ou negrito; pedaços colados juntam sem espaço. Letra = linhas de texto do tamanho do corpo, com hífens e prolongamentos (`_`) entre as sílabas; linhas próximas formam o bloco de um sistema e a 1ª linha de cada bloco é a 1ª estrofe (`letra: [por sistema]`, `estrofes`). Uma página com letra e sem chave é de canto. `estruturaDoTexto(texto, leiaute)` usa o título do leiaute e, sem ele, a 1ª linha curta do `pdftotext`. `grupoNote` passa à IA a letra por sistema.
+
+**Tracks.** Diretiva `@track <instrumento>` na parte: pautas com o mesmo `@track` formam uma track (piano, órgão, harpa). `tracksDe(score)` → `[{ nome, partes, instrumento }]`; sem `@track`, "Mão direita/esquerda", "Piano MD/ME", "RH/LH" viram a track Piano. `parteDaTrack(score, tk)` soma as notas das pautas numa parte (`pautas: [índices]`). Na prática, `st.trk` é a track escolhida; `#part` lista as tracks; a partitura destaca as pautas da track (`game.minhas`) e desenha a chave entre pautas da mesma track. Track de piano tocada no piano fica na altura escrita (sem ajuste de oitava).

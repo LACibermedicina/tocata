@@ -1,5 +1,5 @@
 // Tocata — palco do jogo em Canvas: fall notes, pista por corda e partitura rolante
-import { pcColor, midiName, NAMES_SOLF, NAMES_EN, transposeKey } from './music.js';
+import { pcColor, midiName, NAMES_SOLF, NAMES_EN, transposeKey, tracksDe } from './music.js';
 import { INSTRUMENTS, RECORDER } from './instruments.js';
 
 const isBlack = m => [1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12);
@@ -21,9 +21,10 @@ export class Stage {
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     this.layout();
   }
-  setup({ targets, others = [], instId, score, mode, names, transpDisplay = 0, staffShow = 'all', partIdx = 0, shift = 0 }) {
+  setup({ targets, others = [], instId, score, mode, names, transpDisplay = 0, staffShow = 'all', partIdx = 0, partes = null, shift = 0 }) {
     this.targets = targets; this.others = others; this.inst = INSTRUMENTS[instId]; this.score = score;
     this.staffShow = staffShow; this.partIdx = partIdx; this.shift = shift;
+    this.minhas = new Set(partes || [partIdx]); // pautas da track escolhida (o piano tem duas)
     this.mode = mode || this.mode; this.names = names || this.names; this.transpDisplay = transpDisplay;
     this.fx = [];
     this.layout();
@@ -264,15 +265,16 @@ export class Stage {
   // ---------- partitura completa: todas as pautas (ou só a parte escolhida), acordes, claves e armadura ----------
   pautasVisiveis() {
     const ps = (this.score?.parts || []).map((p, i) => ({ p, i })).filter(x => x.p.notes.length);
-    return this.staffShow === 'part' ? ps.filter(x => x.i === this.partIdx) : ps;
+    return this.staffShow === 'part' ? ps.filter(x => this.minhas.has(x.i)) : ps;
   }
   sistemaGeom() {
     const ps = this.pautasVisiveis(), n = Math.max(1, ps.length);
     const gap = Math.max(5, Math.min(13, (this.H - 24) / (n * 11)));
     const alto = gap * 11, topo = (this.H - alto * n) / 2;
+    const trk = new Map(); tracksDe(this.score).forEach((tk, k) => tk.partes.forEach(i => trk.set(i, k)));
     return ps.map((x, k) => {
       const notas = x.p.notes, med = notas.length ? notas.map(q => q.midi).sort((a, b) => a - b)[notas.length >> 1] : 67;
-      return { ...x, gap, mid: topo + alto * k + alto / 2, clef: x.p.clef || (med < 57 ? 'F' : 'G'), minha: x.i === this.partIdx };
+      return { ...x, gap, mid: topo + alto * k + alto / 2, clef: x.p.clef || (med < 57 ? 'F' : 'G'), minha: this.minhas.has(x.i), trk: trk.get(x.i) };
     });
   }
   // posição vertical de uma altura numa pauta (clave de sol, fá ou dó)
@@ -289,7 +291,8 @@ export class Stage {
     const sts = this.sistemaGeom();
     if (!sts.length) return;
     const gap = sts[0].gap;
-    const px = Math.max(60, Math.min(150, W / 7)), playX = W * 0.25, x0 = gap * 9;
+    const chave = sts.some((x, k) => k && x.trk === sts[k - 1].trk) ? gap * 1.3 : 0; // espaço para a chave do piano
+    const px = Math.max(60, Math.min(150, W / 7)), playX = W * 0.25, x0 = gap * 9 + chave;
     const xOfB = b => playX + (b - beat) * px;
     const kf = this.score?.keyFifths || 0;
     // estado de cada nota tocada (alvo) pela posição na parte escolhida
@@ -326,7 +329,7 @@ export class Stage {
           if ([1.5, 3, 0.75].some(d => Math.abs(n.dur - d) < 1e-3)) { c.beginPath(); c.arc(x + dx + gap, y - 2, Math.max(1.5, gap * 0.16), 0, 7); c.fill(); }
           const ac = this.acidente(n.midi + tr, tr ? transposeKey(kf, tr) : kf);
           if (ac) { c.font = `${gap * 1.5}px serif`; c.textAlign = 'right'; c.fillText(ac, x - gap * 0.75, y + gap * 0.5); }
-          if (st.minha && n.lyric) { c.fillStyle = '#5b5577'; c.font = `600 ${Math.max(9, gap)}px Inter, sans-serif`; c.textAlign = 'center'; c.fillText(n.lyric, x, mid + gap * 4.2); }
+          if (n.lyric) { c.fillStyle = st.minha ? '#5b5577' : '#8a84a3'; c.font = `600 ${Math.max(9, gap)}px Inter, sans-serif`; c.textAlign = 'center'; c.fillText(n.lyric, x, mid + gap * 4.2); }
         }
         const dmin = Math.min(...ns.map(n => n.dur));
         if (dmin < 4) {
@@ -344,8 +347,24 @@ export class Stage {
       c.strokeStyle = '#3a3550'; c.lineWidth = 1;
       for (let i = -2; i <= 2; i++) { c.beginPath(); c.moveTo(0, mid + i * gap); c.lineTo(x0 - 6, mid + i * gap); c.stroke(); }
       c.fillStyle = '#17122b'; c.font = `${gap * 4.2}px serif`; c.textAlign = 'left';
-      c.fillText(st.clef === 'G' ? '𝄞' : st.clef === 'F' ? '𝄢' : '𝄡', 2, mid + (st.clef === 'G' ? gap * 1.45 : st.clef === 'F' ? gap * 0.9 : gap * 1.5));
-      this.armadura(st, tr ? transposeKey(kf, tr) : kf, gap * 3.1);
+      c.fillText(st.clef === 'G' ? '𝄞' : st.clef === 'F' ? '𝄢' : '𝄡', 2 + chave, mid + (st.clef === 'G' ? gap * 1.45 : st.clef === 'F' ? gap * 0.9 : gap * 1.5));
+      this.armadura(st, tr ? transposeKey(kf, tr) : kf, gap * 3.1 + chave);
+    }
+    // chave ligando as pautas de uma mesma track (piano: clave de sol e de fá)
+    for (let i = 0; i < sts.length - 1; i++) {
+      let j = i; while (j + 1 < sts.length && sts[j + 1].trk === sts[i].trk) j++;
+      if (j > i) {
+        const y1 = sts[i].mid - gap * 2, y2 = sts[j].mid + gap * 2, ym = (y1 + y2) / 2, x = gap * 1.15, w = gap * 0.7;
+        c.fillStyle = sts[i].minha ? '#5b3fc4' : '#3a3550';
+        c.beginPath(); c.moveTo(x, y1);
+        c.bezierCurveTo(x - w, y1 + (ym - y1) * 0.15, x + w * 0.2, ym - (ym - y1) * 0.25, x - w, ym);
+        c.bezierCurveTo(x + w * 0.2, ym + (y2 - ym) * 0.25, x - w, y2 - (y2 - ym) * 0.15, x, y2);
+        c.bezierCurveTo(x - w * 1.5, y2 - (y2 - ym) * 0.15, x - w * 0.5, ym + (y2 - ym) * 0.25, x - w * 1.3, ym);
+        c.bezierCurveTo(x - w * 0.5, ym - (ym - y1) * 0.25, x - w * 1.5, y1 + (ym - y1) * 0.15, x, y1);
+        c.fill();
+        c.fillRect(chave - 1, y1, 1.5, y2 - y1);
+        i = j;
+      }
     }
     // barras de compasso atravessando o sistema
     (this.score?.measureStarts || []).forEach((m, i) => {
