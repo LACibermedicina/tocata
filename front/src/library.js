@@ -137,6 +137,9 @@ export class ServerLibrary {
   // projeto: { projeto, total, ordem } — arquivos que formam as mesmas músicas (melodia, harmonia…)
   async startImport(file, proj) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf'), ...(proj ? { 'X-Projeto': proj.projeto, 'X-Projeto-Total': String(proj.total), 'X-Projeto-Ordem': String(proj.ordem) } : {}) }); }
   async importStatus(id) { return api('GET', `api/importacoes/${id}`); }
+  // passo a passo da leitura (eventos depois do id "desde") e as últimas importações
+  async importEvents(id, desde = 0) { return api('GET', `api/importacoes/${id}/eventos?desde=${desde}`); }
+  async listImports() { return (await api('GET', 'api/importacoes')).importacoes; }
   async pendingImports() { return (await api('GET', 'api/importacoes')).importacoes.filter(i => i.status === 'na_fila' || i.status === 'lendo'); }
   async rereadImport(id) { return api('POST', `api/importacoes/${id}/reler`); }
   async deleteImportSongs(id) { return api('DELETE', `api/importacoes/${id}/partituras`); }

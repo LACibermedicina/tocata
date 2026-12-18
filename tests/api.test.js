@@ -261,6 +261,15 @@ async function esperarImportacao(j, id) {
     const imp = await req(ana, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 FALHA'), { 'content-type': 'application/pdf', 'x-arquivo': 'falha.pdf' });
     const fim = await esperarImportacao(ana, imp.b.id);
     assert.equal(fim.status, 'erro'); assert.match(fim.erro, /^Código do erro: E\d{5}$/);
+    // passo a passo: o usuário vê as etapas e o erro com o código, sem o detalhe técnico; o administrador vê o técnico
+    const evA = (await req(ana, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).b.eventos;
+    assert.deepEqual([evA[0].etapa, evA.at(-1).etapa, evA.at(-1).nivel], ['fila', 'fim', 'erro']); assert.match(evA.at(-1).texto, /Código do erro: E\d{5}/);
+    assert.ok(evA.some(e => e.etapa === 'inicio')); assert.ok(evA.every(e => !e.tecnico && !/anthropic|claude/i.test(e.texto + (e.detalhe || ''))));
+    const evR = (await req(root, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).b.eventos;
+    assert.ok(evR.some(e => /anthropic/i.test(e.tecnico || '')));
+    assert.equal((await req(beto, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).s, 404);
+    const desde = evA[1].id;
+    assert.equal((await req(ana, 'GET', `/api/importacoes/${imp.b.id}/eventos?desde=${desde}`)).b.eventos[0].id > desde, true);
     const nts = (await req(ana, 'GET', '/api/eu/notificacoes')).b;
     assert.ok(nts.nao_lidas >= 2); assert.ok(nts.notificacoes.some(n => n.codigo === cod && !/anthropic/i.test(n.texto)));
     assert.equal((await req(ana, 'GET', '/api/admin/erros')).s, 403);
@@ -320,6 +329,10 @@ async function esperarImportacao(j, id) {
       await new Promise(ok => setTimeout(ok, 100));
     }
     assert.ok(viuPausa); assert.equal(st.status, 'concluida', st.erro); assert.ok(st.musicas >= 1);
+    const ev = (await req(prof, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).b.eventos;
+    assert.ok(ev.some(e => e.etapa === 'pausa' && e.nivel === 'aviso' && /continua sozinha/.test(e.texto)));
+    assert.ok(ev.some(e => e.etapa === 'inicio' && /retomada/.test(e.texto)));
+    const fimEv = ev.at(-1); assert.equal(fimEv.etapa, 'fim'); assert.equal(fimEv.nivel, 'ok'); assert.match(fimEv.texto, /Leitura concluída/); assert.ok(fimEv.detalhe);
     assert.ok((await req(prof, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => n.tipo === 'importacao' && /concluída/.test(n.texto)));
   });
   await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {

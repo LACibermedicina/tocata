@@ -4,6 +4,22 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  steps: ['Etapas ({n})', 'Steps ({n})', 'Etapas ({n})', 'Fasi ({n})', 'Étapes ({n})'],
+  hideSteps: ['Ocultar etapas', 'Hide steps', 'Ocultar etapas', 'Nascondi fasi', 'Masquer les étapes'],
+  moreDetail: ['ver detalhes', 'show details', 'ver detalles', 'dettagli', 'voir les détails'],
+  lessDetail: ['ocultar detalhes', 'hide details', 'ocultar detalles', 'nascondi dettagli', 'masquer les détails'],
+  techDetail: ['detalhe técnico (administração)', 'technical detail (admin)', 'detalle técnico (administración)', 'dettaglio tecnico (amministrazione)', 'détail technique (administration)'],
+  importsTitle: ['Importações recentes', 'Recent imports', 'Importaciones recientes', 'Importazioni recenti', 'Importations récentes'],
+  importsNone: ['Nenhuma importação ainda.', 'No imports yet.', 'Ninguna importación todavía.', 'Nessuna importazione.', 'Aucune importation.'],
+  st_na_fila: ['Na fila', 'Queued', 'En cola', 'In coda', 'En attente'],
+  st_lendo: ['Lendo', 'Reading', 'Leyendo', 'Lettura', 'Lecture'],
+  st_pausada: ['Pausada', 'Paused', 'En pausa', 'In pausa', 'En pause'],
+  st_concluida: ['Concluída', 'Done', 'Terminada', 'Completata', 'Terminée'],
+  st_erro: ['Com erro', 'Failed', 'Con error', 'Errore', 'Échec'],
+  songsN: ['{n} música(s)', '{n} song(s)', '{n} canción(es)', '{n} brano/i', '{n} morceau(x)'],
+  importPaused: ['{f}: pausada — {a}', '{f}: paused — {a}', '{f}: en pausa — {a}', '{f}: in pausa — {a}', '{f} : en pause — {a}'],
+  importDone: ['{f}: {n} música(s) na biblioteca', '{f}: {n} song(s) in the library', '{f}: {n} canción(es)', '{f}: {n} brano/i', '{f} : {n} morceau(x)'],
+  ex_imports: ['Histórico das importações: o que aconteceu em cada leitura, passo a passo, com os erros e avisos.', 'Import history: what happened in each reading, step by step, with errors and warnings.', 'Historial de importaciones, paso a paso.', 'Cronologia delle importazioni, passo per passo.', 'Historique des importations, étape par étape.'],
   staves: ['{n} pautas', '{n} staves', '{n} pentagramas', '{n} pentagrammi', '{n} portées'],
   tracks: ['Tracks', 'Tracks', 'Pistas', 'Tracce', 'Pistes'],
   trackMute: ['Silenciar {t}', 'Mute {t}', 'Silenciar {t}', 'Silenzia {t}', 'Couper {t}'],

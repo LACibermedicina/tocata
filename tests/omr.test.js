@@ -255,8 +255,14 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         const pdf = pdfTexto([['Indice', 'Ave Maria 1', 'Castelo Forte 3'],
           canto('Ave Maria', ['A - ve Ma - ri - a cheia de graca', 'ben - di - ta sois vos entre as mulheres']), piano('Ave Maria'), semTitulo(),
           canto('Castelo Forte', ['Cas - te - lo for - te e nos - so Deus']), piano('Castelo Forte')]);
-        grupos.length = 0; reqs.length = 0;
-        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4 });
+        grupos.length = 0; reqs.length = 0; const evs = [];
+        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4, aoEvento: e => evs.push(e) });
+        // passo a passo: arquivo, estrutura (com detalhe por música), cada música lida com o texto para o resumo
+        assert.deepEqual(evs.map(e => e.etapa).filter((x, i, a) => a.indexOf(x) === i), ['arquivo', 'estrutura', 'musica']);
+        assert.match(evs.find(e => e.etapa === 'estrutura' && e.nivel === 'ok').texto, /2 músicas encontradas.*1 página sem partitura/);
+        assert.match(evs.find(e => e.nivel === 'ok' && e.etapa === 'estrutura').detalhe, /Ave Maria: p\. 2 canto, letra em 2 sistemas \+ p\. 3 piano \+ p\. 4 piano/);
+        assert.deepEqual(evs.filter(e => e.etapa === 'musica').map(e => e.nivel + ':' + e.texto.split(' (')[0]), ['info:Música 1 de 2: Ave Maria', 'ok:Ave Maria lida.', 'info:Música 2 de 2: Castelo Forte', 'ok:Castelo Forte lida.']);
+        assert.ok(evs.filter(e => e.nivel === 'ok' && e.etapa === 'musica').every(e => /@part/.test(e.texto_musica)));
         assert.deepEqual(grupos.map(g => [g.titulo, g.pags.join(' ')]), [['Ave Maria', '2:CANTO 3:PIANO 4:PIANO'], ['Castelo Forte', '5:CANTO 6:PIANO']]);
         const prompt = reqs.map(q => q.j?.contents?.[0]?.parts?.at(-1)?.text || '').find(x => /"@title Ave Maria"/.test(x));
         assert.match(prompt, /sistema 1: A-ve Ma-ri-a cheia de graca/); assert.match(prompt, /sistema 2: ben-di-ta sois vos entre as mulheres/);

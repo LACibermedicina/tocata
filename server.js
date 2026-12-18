@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   add('importacoes', [['projeto', 'TEXT'], ['projeto_total', 'INTEGER'], ['projeto_ordem', 'INTEGER'], ['resultado', 'TEXT'], ['cobrado', 'INTEGER NOT NULL DEFAULT 0']]);
   // v0.12: leitura pausada pelo limite de uso da IA (continua sozinha) e músicas gravadas aos poucos
   add('importacoes', [['gravadas', 'TEXT'], ['pausas', 'INTEGER NOT NULL DEFAULT 0'], ['retomar_em', 'TEXT']]);
+  // v0.13: passo a passo de cada importação (o que está sendo feito, avisos e erros), com detalhes expansíveis
+  db.exec(`CREATE TABLE IF NOT EXISTS importacao_eventos(id INTEGER PRIMARY KEY, importacao_id INTEGER NOT NULL, quando TEXT NOT NULL, nivel TEXT NOT NULL, etapa TEXT NOT NULL, texto TEXT NOT NULL, detalhe TEXT, tecnico TEXT);
+  CREATE INDEX IF NOT EXISTS ix_impev ON importacao_eventos(importacao_id, id);`);
   // o estado "pausada" exige refazer a tabela (o SQLite não altera um CHECK): copia tudo para uma tabela nova
   const sqlImp = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='importacoes'").get()?.sql || '';
   if (sqlImp.includes("'concluida','erro')") && !sqlImp.includes("'pausada'")) {
@@ -142,6 +145,28 @@ function registrarErro({ uid = null, rota = null, status = 500, mensagem, detalh
   return codigo;
 }
 const msgErro = codigo => `Não foi possível concluir agora. Código do erro: ${codigo}.`;
+
+// ---------- passo a passo das importações ----------
+// Cada etapa da leitura vira um evento: o usuário acompanha (e expande os detalhes); "tecnico" (mensagem do provedor de
+// IA etc.) só o administrador vê.
+function evento(impId, { nivel = 'info', etapa = 'geral', texto, detalhe = null, tecnico = null, texto_musica = null }) {
+  if (!impId || !texto) return;
+  // música lida: resume as partes (tracks) e os compassos reconhecidos, e se há letra
+  if (texto_musica && !detalhe) {
+    try {
+      const pcs = M.splitPieces(texto_musica, { fallbackTitle: 'Partitura' });
+      detalhe = pcs.map(pc => {
+        const { score } = M.parseTocata(pc.text);
+        const tks = M.tracksDe(score).map(tk => tk.partes.length > 1 ? `${tk.nome} (${tk.partes.length} pautas)` : tk.nome);
+        const letra = score.parts.some(p => p.notes.some(n => n.lyric));
+        const notas = score.parts.reduce((x, p) => x + p.notes.length, 0);
+        return `${pc.title}: ${tks.join(', ') || 'sem partes'} · ${score.measures} compasso${score.measures === 1 ? '' : 's'} · ${notas} nota${notas === 1 ? '' : 's'}${letra ? ' · com letra' : ''}${pc.pages ? ` · p. ${pc.pages}` : ''}`;
+      }).join('\n') || 'Nenhuma nota reconhecida.';
+    } catch (e) { detalhe = null; }
+  }
+  db.prepare('INSERT INTO importacao_eventos(importacao_id,quando,nivel,etapa,texto,detalhe,tecnico) VALUES(?,?,?,?,?,?,?)')
+    .run(impId, agora(), nivel, etapa, String(texto).slice(0, 500), detalhe ? String(detalhe).slice(0, 20000) : null, tecnico ? String(tecnico).slice(0, 4000) : null);
+}
 
 // ---------- créditos de uso (tm3d) ----------
 // Cada usuário começa com 100 tm3d. O custo de cada recurso é uma média do que ele consome (chave de API de IA,
@@ -470,7 +495,7 @@ rota('POST', '/api/partituras', async (req, res, { u, ip }) => {
   const texto = String(b.texto || '').slice(0, 500e3);
   const a = analisar(texto);
   if (!a.temNotas || (!texto.includes('@part') && !/[A-G][#b]?\d/.test(texto))) return erro(res, 400, 'Texto de partitura vazio.');
-  if (db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(u.id).n >= 500) return erro(res, 400, 'Limite de 500 músicas.');
+  if (db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(u.id).n >= MAX_MUSICAS) return erro(res, 400, `Limite de ${MAX_MUSICAS} músicas na biblioteca.`);
   const titulo = limpa(b.titulo, 160) || limpa(a.titulo, 160) || 'Sem título';
   // derivada de uma transcrição não verificada (adaptação, fusão) continua não verificada
   const r = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -569,6 +594,7 @@ async function processar(id) {
   if (!imp || imp.status === 'concluida' || imp.status === 'erro') return;
   db.prepare("UPDATE importacoes SET status='lendo', erro=NULL WHERE id=?").run(id);
   let estado = null; try { estado = imp.parcial ? JSON.parse(imp.parcial) : null; } catch (e) { /* recomeça */ }
+  evento(id, { etapa: 'inicio', texto: estado || imp.pausas ? `Leitura retomada: ${imp.arquivo}.` : `Leitura iniciada: ${imp.arquivo} (${(imp.tamanho / 1048576).toFixed(1).replace('.', ',')} MB).` });
   // créditos: cada página lida pela IA é debitada uma vez (a retomada depois de um reinício não cobra de novo)
   let cobrado = imp.cobrado || 0;
   const cobrar = feitas => { if (feitas > cobrado) { debitar(imp.dono_id, 'ia_pagina', feitas - cobrado, imp.arquivo); cobrado = feitas; db.prepare('UPDATE importacoes SET cobrado=? WHERE id=?').run(cobrado, id); } };
@@ -580,12 +606,14 @@ async function processar(id) {
       r = await lerEmLotes(buf, imp.tipo, {
         validar: temPartitura, estado,
         aoSalvar: st => db.prepare('UPDATE importacoes SET parcial=? WHERE id=?').run(JSON.stringify(st), id),
-        aoProgresso: ({ feitas, total }) => { db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id); cobrar(feitas); }
+        aoProgresso: ({ feitas, total }) => { db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id); cobrar(feitas); },
+        aoEvento: ev => evento(id, ev)
       });
       if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
       cobrar(r.paginas || 1);
     }
     await musica;
+    evento(id, { etapa: 'gravacao', texto: 'Separando as músicas e gravando na biblioteca…' });
     if (imp.projeto) {
       // projeto: vários arquivos (melodia, harmonia…) formam as mesmas músicas; junta quando todos terminarem
       db.prepare("UPDATE importacoes SET resultado=?, parcial=NULL, progresso='aguardando' WHERE id=?").run(JSON.stringify({ texto: r.texto, formato: r.formato, motor: r.motor, truncado: !!r.truncado, falhas: r.falhas || [] }), id);
@@ -598,12 +626,17 @@ async function processar(id) {
     if (e.pausa && db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return pausar(imp, e, cobrar);
     const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 500, mensagem: `importação falhou: ${imp.arquivo}`, detalhe: e.stack || e.message });
     db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(`Código do erro: ${codigo}`, agora(), id);
+    const semNotas = /nenhuma (nota|partitura)/i.test(e.message);
+    if (e.cheia) evento(id, { nivel: 'erro', etapa: 'fim', texto: `Nenhuma música nova coube: a biblioteca está no limite de ${MAX_MUSICAS} músicas. Código do erro: ${codigo}.`, detalhe: 'Exclua músicas que não usa e use "Ler de novo o arquivo".' });
+    else evento(id, { nivel: 'erro', etapa: 'fim', texto: semNotas ? `Nenhuma música com notas foi reconhecida no arquivo. Código do erro: ${codigo}.` : `A leitura não pôde ser concluída. Código do erro: ${codigo}.`,
+      detalhe: semNotas ? 'Confira se o arquivo é uma partitura legível (não muito escura, inclinada ou cortada). Se for, use "Ler de novo o arquivo" mais tarde.' : 'Informe o código ao administrador. Se o problema for passageiro, "Ler de novo o arquivo" resolve.', tecnico: e.message });
     if (imp.projeto) fecharProjeto(imp.projeto);
   }
 }
 // Limite de uso da IA (cota do dia/minuto) ou provedor sem crédito: a leitura pausa sem perder nada. As músicas já lidas
 // entram na biblioteca agora; o ponto de parada fica salvo e a leitura continua sozinha na hora marcada.
 const PAUSAS_MAX = +(env('OMR_PAUSAS_MAX') || 48);
+const MAX_MUSICAS = +(env('MAX_MUSICAS') || 2000); // músicas por usuário
 const horaBR = ms => new Date(ms).toLocaleString('pt-BR', { timeZone: env('TZ') || 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 function agendarRetomada(id, ms) {
   const t = setTimeout(() => {
@@ -626,6 +659,7 @@ function pausar(imp, e, cobrar) {
     const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 429, mensagem: `importação interrompida após ${PAUSAS_MAX} pausas: ${imp.arquivo}`, detalhe: e.message });
     db.prepare("UPDATE importacoes SET status=?, erro=?, aviso=?, concluido_em=?, parcial=NULL, gravadas=NULL, retomar_em=NULL WHERE id=?")
       .run(lidas ? 'concluida' : 'erro', lidas ? null : `Código do erro: ${codigo}`, lidas ? `${quanto}. A leitura parou; use "Ler de novo o arquivo" mais tarde. Código: ${codigo}.` : null, agora(), id);
+    evento(id, { nivel: 'erro', etapa: 'fim', texto: `A leitura parou depois de ${PAUSAS_MAX} pausas: ${quanto}. Código: ${codigo}.`, tecnico: e.message });
     return;
   }
   const ate = Date.now() + e.pausa;
@@ -633,6 +667,8 @@ function pausar(imp, e, cobrar) {
   db.prepare("UPDATE importacoes SET status='pausada', aviso=?, retomar_em=?, pausas=? WHERE id=?")
     .run(`${quanto}. A leitura atingiu o limite de uso e continua sozinha em ${horaBR(ate)}; as músicas já lidas estão na sua lista. Código: ${codigo}.`, new Date(ate).toISOString(), pausas, id);
   if (pausas === 1) notificar(imp.dono_id, 'importacao', `Leitura de ${imp.arquivo} pausada: ${quanto}. Continua sozinha em ${horaBR(ate)}.`);
+  evento(id, { nivel: 'aviso', etapa: 'pausa', texto: `Leitura pausada: ${quanto}. ${e.semCredito ? 'A leitura está sem crédito no momento' : 'O limite de uso da leitura foi atingido'}; ela continua sozinha em ${horaBR(ate)}. Código: ${codigo}.`,
+    detalhe: lidas ? `${lidas} música${lidas === 1 ? '' : 's'} já ${lidas === 1 ? 'está' : 'estão'} na sua biblioteca. As próximas entram quando a leitura continuar.` : 'Nenhuma música lida ainda; elas entram quando a leitura continuar.', tecnico: e.message });
   agendarRetomada(id, e.pausa);
 }
 // grava as músicas lidas. Cada leitura guarda em importacoes.gravadas as que já gravou: numa pausa, as lidas entram na
@@ -652,7 +688,7 @@ function gravarMusicas(imp, ids, pecas, r, { final = true } = {}) {
   let cabe = 0, fora = 0;
   db.exec('BEGIN');
   try {
-    cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
+    cabe = Math.max(0, MAX_MUSICAS - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
     pecas.forEach((pc, i) => {
       const t = normTit(pc.title); const k = `${t}#${vezes.get(t) || 0}`; vezes.set(t, (vezes.get(t) || 0) + 1);
       if (feitas.has(k)) return;
@@ -670,15 +706,23 @@ function gravarMusicas(imp, ids, pecas, r, { final = true } = {}) {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   const n = gravadas.length;
-  if (!final) return n;
+  const semNotas = pecas.filter(pc => !analisar(pc.text).temNotas).map(pc => pc.title);
+  if (semNotas.length) evento(ids[0], { nivel: 'aviso', etapa: 'gravacao', texto: `${semNotas.length} trecho${semNotas.length > 1 ? 's' : ''} sem notas reconhecidas ficou de fora.`, detalhe: semNotas.join('\n') });
+  // biblioteca cheia: diz claramente, em vez de "nenhuma nota"
+  if (fora) evento(ids[0], { nivel: 'aviso', etapa: 'gravacao', texto: `Sua biblioteca chegou ao limite de ${MAX_MUSICAS} músicas: ${fora} música${fora > 1 ? 's' : ''} lida${fora > 1 ? 's' : ''} não coube${fora > 1 ? 'ram' : ''}.`, detalhe: 'Exclua músicas que não usa (Selecionar → Excluir) e use "Ler de novo o arquivo".' });
+  if (!final) { if (n) evento(ids[0], { nivel: 'ok', etapa: 'gravacao', texto: `${n} música${n === 1 ? '' : 's'} já na biblioteca.` }); return n; }
+  if (!n && fora) throw Object.assign(new Error(`biblioteca cheia: limite de ${MAX_MUSICAS} músicas`), { cheia: true });
   if (!n) throw new Error('nenhuma nota encontrada no arquivo');
   // o que deu errado na leitura vai para o log de erros; o usuário vê só o código
   const det = [r.truncado ? 'resposta da IA cortada por tamanho' : '', r.falhas?.length ? `páginas não lidas: ${r.falhas.join(', ')}` : ''].filter(Boolean).join('; ');
   const codigo = det ? registrarErro({ uid: imp.dono_id, rota: `importação ${ids.join(',')}`, status: 206, mensagem: `leitura incompleta: ${imp.arquivo}`, detalhe: `${det} (motor: ${r.motor || '?'})` }) : null;
   const aviso = [r.falhas?.length ? `Algumas páginas não foram lidas (${r.falhas.join(', ')}): use "Ler de novo o arquivo" mais tarde.` : '', r.truncado ? 'Algumas músicas podem estar incompletas: confira as marcadas para revisar.' : '',
-    fora ? `Limite de 500 músicas: ${fora} ficaram de fora.` : '', codigo ? `Código: ${codigo}.` : ''].filter(Boolean).join(' ') || null;
+    fora ? `Limite de ${MAX_MUSICAS} músicas na biblioteca: ${fora} ficaram de fora.` : '', codigo ? `Código: ${codigo}.` : ''].filter(Boolean).join(' ') || null;
   ids.forEach((x, k) => db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL, progresso=NULL, retomar_em=NULL WHERE id=? AND status<>'erro'").run(k ? 0 : n, aviso, agora(), x));
   if (imp.pausas) notificar(imp.dono_id, 'importacao', `Leitura de ${imp.arquivo} concluída: ${n} música(s).`);
+  const titulos = db.prepare(`SELECT titulo FROM partituras WHERE id IN (${gravadas.map(() => '?').join(',')}) ORDER BY id`).all(...gravadas.map(g => g.id)).map(x => x.titulo);
+  evento(ids[0], { nivel: 'ok', etapa: 'fim', texto: `Leitura concluída: ${n} música${n === 1 ? '' : 's'} na biblioteca.` + (r.falhas?.length ? ` ${r.falhas.length} trecho${r.falhas.length > 1 ? 's' : ''} não ${r.falhas.length > 1 ? 'foram lidos' : 'foi lido'}.` : ''),
+    detalhe: titulos.join('\n') + (r.falhas?.length ? `\n\nNão lidos: ${r.falhas.join(', ')}` : '') + (aviso ? `\n\n${aviso}` : '') });
   auditar(imp.dono_id, 'importacao_concluida', `${ids.join(',')}: ${n} música(s), ${r.motor}`, null);
   return n;
 }
@@ -721,8 +765,19 @@ rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   fs.writeFileSync(arquivoDe({ id, tipo }), dados, { mode: 0o600 });
   auditar(u.id, 'importacao', `${id}: ${tipo} ${dados.length}B${projeto ? ` (projeto, parte ${pordem + 1}/${ptotal})` : ''}`, ip);
   debitar(u.id, 'armazenamento_mb', dados.length / 1048576, nome);
+  evento(id, { etapa: 'fila', texto: `Arquivo recebido${projeto ? ` (parte ${pordem + 1} de ${ptotal} da mesma música)` : ''}; aguardando a vez na fila de leitura.` });
   enfileirar(id);
   json(res, 202, { id, status: 'na_fila', arquivo: nome, projeto: projeto ? ptok : null });
+});
+// passo a passo da importação: eventos depois de "desde" (id); detalhe técnico só para o administrador
+rota('GET', '/api/importacoes/:id/eventos', (req, res, { u, p, url }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = importacaoVisivel(u, p.id);
+  if (!imp) return erro(res, 404, 'Importação não encontrada.');
+  const adm = exige(u, 'admin'), desde = Math.max(0, +url.searchParams.get('desde') || 0);
+  const ids = imp.projeto ? db.prepare('SELECT id FROM importacoes WHERE projeto=?').all(imp.projeto).map(x => x.id) : [imp.id];
+  const evs = db.prepare(`SELECT e.id, e.importacao_id, e.quando, e.nivel, e.etapa, e.texto, e.detalhe, e.tecnico, i.arquivo FROM importacao_eventos e JOIN importacoes i ON i.id=e.importacao_id WHERE e.importacao_id IN (${ids.map(() => '?').join(',')}) AND e.id>? ORDER BY e.id LIMIT 1000`).all(...ids, desde);
+  json(res, 200, { eventos: evs.map(e => ({ id: e.id, quando: e.quando, nivel: e.nivel, etapa: e.etapa, texto: ids.length > 1 ? `${e.arquivo}: ${e.texto}` : e.texto, detalhe: e.detalhe, ...(adm && e.tecnico ? { tecnico: e.tecnico } : {}) })), status: imp.status });
 });
 rota('GET', '/api/importacoes', (req, res, { u }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
@@ -778,6 +833,8 @@ rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
   const todas = imp.projeto ? db.prepare('SELECT id,status FROM importacoes WHERE projeto=?').all(imp.projeto) : [imp];
   if (todas.some(x => ['na_fila', 'lendo'].includes(x.status))) return erro(res, 409, 'A leitura ainda está em andamento.');
   for (const x of todas) {
+    db.prepare('DELETE FROM importacao_eventos WHERE importacao_id=?').run(x.id);
+    evento(x.id, { etapa: 'fila', texto: 'Ler de novo: o arquivo inteiro será lido outra vez; as músicas atuais são substituídas quando a nova leitura terminar.' });
     db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, resultado=NULL, cobrado=0, concluido_em=NULL, gravadas=NULL, pausas=0, retomar_em=NULL WHERE id=?").run(x.id);
     enfileirar(x.id);
   }

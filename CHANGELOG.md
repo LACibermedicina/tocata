@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.13.0-alpha — 2026-12-18
+- **Passo a passo da importação:** cada leitura registra o que está sendo feito, e o item da fila mostra a etapa atual ("Música 37 de 196: 037 (p. 75–76: canto + piano)…"). "Etapas" abre a lista completa, com hora e cor por tipo (andamento, concluído, aviso, erro); "ver detalhes" expande cada etapa: a estrutura encontrada (que páginas formam cada música, canto/piano/instrumento, letra por sistema, andamento), o resumo de cada música lida (tracks, compassos, notas, se tem letra), as páginas puladas, as que ficaram de fora e por quê, as pausas pelo limite de uso e a lista final de músicas gravadas. O administrador vê também o detalhe técnico de cada falha.
+- **O resultado não some mais:** ao terminar, o item fica na lista com o resumo (músicas gravadas, pausada até que horas, ou o erro com o código) até a pessoa fechar; se nada foi gravado, as etapas já abrem sozinhas.
+- **Histórico das importações** (ícone de relógio na biblioteca): as últimas 30 leituras, com o estado, as músicas, os avisos e as etapas de cada uma.
+- Quando a divisão das músicas não pode ser lida pelo texto do PDF, a etapa diz por quê (PDF digitalizado sem texto, poucas páginas com título, cabeçalho repetido…).
+- Biblioteca cheia: a mensagem diz que o limite foi atingido (em vez de "nenhuma nota"); o limite passou de 500 para 2000 músicas por pessoa (`MAX_MUSICAS`).
+- Testes: 17 de leitura por IA, 53 de API.
+
 ## v0.12.0-alpha — 2026-12-18
 - **Todas as músicas do PDF, mesmo com o limite de uso da IA:** a leitura parava na cota do provedor (o Gemini gratuito limita as chamadas por minuto e por dia) e o resto das músicas era dado como perdido — por isso só 31 de 196 apareciam. Agora o limite por minuto é esperado ali mesmo (com o tempo que o provedor indica) e a leitura segue; na cota do dia, ou sem crédito em nenhum provedor, a importação **pausa**: as músicas já lidas entram na biblioteca na hora, o ponto de parada fica salvo e a leitura continua sozinha na hora marcada (aviso e notificação com a hora; nova notificação quando termina). As músicas seguintes entram sem duplicar as já gravadas. Simulação com o hinário de 394 páginas e limites no meio: 196 de 196 músicas.
 - **Cada pauta pelo que ela é:** a página é classificada pelas claves no início das linhas, pela chave "{" e pela letra: duas pautas (sol e fá) ligadas pela chave = piano (uma track de duas pautas); uma pauta com letra = canto; uma pauta sem letra = instrumento, com o nome impresso à esquerda da pauta ("Violino", "Flauta") ou o da clave; várias pautas no mesmo sistema (canto + piano, quarteto) = cada uma no seu @part. Páginas de vozes diferentes da mesma música tocam juntas desde o compasso 1; páginas seguidas da mesma voz são continuação.

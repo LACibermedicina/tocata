@@ -19,7 +19,8 @@ const ICON = {
   more: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>',
   ok: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" fill="var(--good)"/></svg>',
   folder: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor"/></svg>',
-  err: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 1 21h22zm1 15h-2v-2h2zm0-4h-2V9h2z" fill="var(--bad)"/></svg>'
+  err: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 1 21h22zm1 15h-2v-2h2zm0-4h-2V9h2z" fill="var(--bad)"/></svg>',
+  pausa: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 14H9V8h2zm4 0h-2V8h2z" fill="var(--accent)"/></svg>'
 };
 const FIXED = ['all', 'class', 'demos'];
 
@@ -67,6 +68,7 @@ export function createLibraryUI(app) {
     }).join('') + (allTags().length ? `<li class="pl-sec" role="presentation">${esc(t('folders'))}</li>` + allTags().map(([g, n]) => `<li><button data-view="${esc('tag:' + g)}" aria-current="${'tag:' + g === L.view}"><span class="pl-ico fold" aria-hidden="true">${ICON.folder}</span><span><b>${esc(g)}</b><small>${esc(t('nSongs', { n }))}</small></span></button></li>`).join('') : '');
   }
   function renderHead() {
+    $('#pl-imports').hidden = L.lib?.kind !== 'server';
     const all = viewSongs(L.view, '');
     const mz = mosaic(all);
     const cv = $('#pl-cover'); cv.className = 'pl-cover' + (mz.one ? ' one' : ''); cv.innerHTML = mz.html;
@@ -226,13 +228,62 @@ export function createLibraryUI(app) {
       toast(t('mergeCreated', { t: novo.title }), { label: t('practiceThis'), fn: () => practiceSong(novo.id) });
     });
   }
+  // passo a passo de uma leitura: cada evento com hora, nível e, se houver, detalhes que se expandem
+  const hora = q => { try { return new Date(q).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }); } catch (e) { return ''; } };
+  function passosHTML(evs, abertos, chave) {
+    return `<ol class="steps" aria-label="${esc(t('steps', { n: evs.length }))}">${evs.map(e => {
+      const aberto = abertos.has(e.id), tem = e.detalhe || e.tecnico;
+      return `<li class="n-${esc(e.nivel)}"><span class="st-i" aria-hidden="true"></span><time>${esc(hora(e.quando))}</time><span class="st-t">${esc(e.texto)}</span>${tem ? `<div class="st-d"><button data-${chave}="${esc(String(e.id))}" aria-expanded="${aberto}">${esc(t(aberto ? 'lessDetail' : 'moreDetail'))}</button>${aberto ? `${e.detalhe ? `<pre>${esc(e.detalhe)}</pre>` : ''}${e.tecnico ? `<pre class="tec" aria-label="${esc(t('techDetail'))}">${esc(e.tecnico)}</pre>` : ''}` : ''}</div>` : ''}</li>`;
+    }).join('')}</ol>`;
+  }
   function renderJobs() {
-    $('#jobs').innerHTML = [...L.jobs.values()].map(j => {
-      const icon = j.state === 'err' ? ICON.err : j.state === 'ok' ? ICON.ok : '<span class="spin" aria-hidden="true"></span>';
+    const lista = $('#jobs');
+    const rolagem = new Map([...lista.querySelectorAll('.steps')].map(o => [o.closest('.job')?.dataset.k, { top: o.scrollTop, fim: o.scrollTop + o.clientHeight >= o.scrollHeight - 30 }]));
+    lista.innerHTML = [...L.jobs.values()].map(j => {
+      const icon = j.state === 'err' ? ICON.err : j.state === 'ok' ? ICON.ok : j.state === 'pausa' ? ICON.pausa : '<span class="spin" aria-hidden="true"></span>';
       const bar = j.state === 'run' ? `<div class="prog${j.prog == null ? ' ind' : ''}" role="progressbar" aria-label="${esc(t('transcribing', { f: j.name }))}"${j.prog != null ? ` aria-valuenow="${Math.round(j.prog * 100)}" aria-valuemin="0" aria-valuemax="100"` : ''}><i style="width:${j.prog == null ? 35 : Math.round(j.prog * 100)}%"></i></div>` : '';
-      const acts = j.state === 'err' ? `${j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.file || j.files ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t('dismiss'))}</button>` : '';
-      return `<li class="job ${j.state}">${icon}<div><b>${esc(t('transcribing', { f: j.name }))}</b><small>${esc(j.msg || '')}</small>${bar}</div><div class="row">${acts}</div></li>`;
+      const evs = j.eventos || [];
+      const etapas = evs.length ? `<button class="ghost sm" data-job="${j.key}" data-a="steps" aria-expanded="${!!j.aberto}">${esc(j.aberto ? t('hideSteps') : t('steps', { n: evs.length }))}</button>` : '';
+      const fim = j.state !== 'run';
+      const acts = `${etapas}${j.state === 'err' && j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.state === 'err' && (j.file || j.files) ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}${fim ? `<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t(j.state === 'err' ? 'dismiss' : 'close'))}</button>` : ''}`;
+      return `<li class="job ${j.state}" data-k="${j.key}">${icon}<div><b>${esc(t('transcribing', { f: j.name }))}</b><small aria-live="polite">${esc(j.msg || '')}</small>${bar}</div><div class="j-acts">${acts}</div>${j.aberto && evs.length ? passosHTML(evs, j.evAbertos || (j.evAbertos = new Set()), 'ev') : ''}</li>`;
     }).join('');
+    for (const o of lista.querySelectorAll('.steps')) {
+      const r = rolagem.get(o.closest('.job')?.dataset.k);
+      o.scrollTop = !r || r.fim ? o.scrollHeight : r.top; // acompanha o fim enquanto lê, a não ser que a pessoa tenha subido
+    }
+  }
+  // busca os eventos novos da leitura no servidor
+  async function puxarEventos(job) {
+    if (!job.serverId || !L.lib.importEvents) return;
+    try {
+      const r = await L.lib.importEvents(job.serverId, job.desde || 0);
+      if (r.eventos.length) { (job.eventos ||= []).push(...r.eventos); job.desde = r.eventos.at(-1).id; }
+    } catch (e) { /* tenta de novo na próxima volta */ }
+  }
+  // histórico das importações (o que aconteceu em cada uma), com as etapas sob demanda
+  async function abrirHistorico() {
+    let imps = [];
+    try { imps = await L.lib.listImports(); } catch (e) { return toast(e.message); }
+    const evs = new Map(), abertos = new Set(), mostrar = new Set();
+    const m = modal(`<h2>${esc(t('importsTitle'))}</h2><div class="imp-h" id="imp-h"></div><div class="acts"><button class="primary" data-x="c">${esc(t('close'))}</button></div>`, { wide: true });
+    const desenhar = () => {
+      m.box.querySelector('#imp-h').innerHTML = imps.length ? imps.map(x => `<article><header><b title="${esc(x.arquivo)}">${esc(x.arquivo)}</b><span class="imp-st ${esc(x.status)}">${esc(t('st_' + x.status))}</span><small class="muted">${esc(new Date(x.criado_em).toLocaleString())}</small></header>
+        <small>${esc(t('songsN', { n: x.musicas || 0 }))}${x.aviso ? ' · ' + esc(x.aviso) : ''}${x.erro ? ' · ' + esc(x.erro) : ''}</small>
+        <div><button class="ghost sm" data-imp="${x.id}" aria-expanded="${mostrar.has(x.id)}">${esc(mostrar.has(x.id) ? t('hideSteps') : t('steps', { n: evs.get(x.id)?.length ?? '…' }))}</button></div>
+        ${mostrar.has(x.id) && evs.get(x.id) ? passosHTML(evs.get(x.id), abertos, 'hev') : ''}</article>`).join('') : `<p class="muted">${esc(t('importsNone'))}</p>`;
+    };
+    desenhar();
+    m.box.addEventListener('click', async e => {
+      if (e.target.closest('[data-x]')) return m.close();
+      const b = e.target.closest('[data-imp]'), d = e.target.closest('[data-hev]');
+      if (b) {
+        const id = +b.dataset.imp;
+        if (mostrar.has(id)) mostrar.delete(id); else { mostrar.add(id); if (!evs.has(id)) { try { evs.set(id, (await L.lib.importEvents(id, 0)).eventos); } catch (x) { evs.set(id, []); } } }
+        desenhar(); m.box.querySelector(`[data-imp="${id}"]`)?.focus();
+      }
+      if (d) { const id = +d.dataset.hev; if (abertos.has(id)) abertos.delete(id); else abertos.add(id); desenhar(); m.box.querySelector(`[data-hev="${id}"]`)?.focus(); }
+    });
   }
   function renderPlayerSong() {
     const s = L.songs.get(L.currentId);
@@ -431,7 +482,7 @@ export function createLibraryUI(app) {
     let falhas = 0;
     for (;;) {
       let st;
-      try { st = await L.lib.importStatus(job.serverId); falhas = 0; } catch (e) {
+      try { st = await L.lib.importStatus(job.serverId); falhas = 0; await puxarEventos(job); } catch (e) {
         // servidor reiniciando (atualização) ou rede instável: a leitura continua no servidor; espera até ~5 min
         if (e.passageiro && ++falhas <= 60) { job.msg = t('serverRestarting'); job.prog = null; renderJobs(); await sleep(5000); continue; }
         job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return;
@@ -439,19 +490,26 @@ export function createLibraryUI(app) {
       // pausada pelo limite de uso da IA: as músicas já lidas entram agora; o resto chega sozinho depois
       if (st.status === 'concluida' || st.status === 'pausada') {
         await refresh();
-        return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
+        return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso, st.status);
       }
-      if (st.status === 'erro') { app.avisos?.(); job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); renderJobs(); return; }
+      if (st.status === 'erro') { app.avisos?.(); job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); job.aberto = true; renderJobs(); return; }
       const pg = /^(\d+)\/(\d+)$/.exec(st.progresso || '');
       if (st.projeto) { job.msg = t('projectWaiting', { a: pg?.[1] ?? 0, b: pg?.[2] ?? st.projeto.partes.length }) + ` · ${fmt((Date.now() - t0) / 1000)}`; job.prog = pg && +pg[2] ? Math.max(0.05, +pg[1] / +pg[2]) : null; renderJobs(); await sleep(2500); continue; }
+      // a última etapa da leitura diz o que está sendo feito agora
+      const ult = job.eventos?.at(-1)?.texto;
       job.msg = st.status === 'na_fila' && st.posicao_na_fila > 1 ? t('queued', { n: st.posicao_na_fila })
-        : pg ? t('serverReadingPages', { a: pg[1], b: pg[2], s: fmt((Date.now() - t0) / 1000) }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) });
+        : (ult ? ult + ' · ' : '') + (pg ? t('serverReadingPages', { a: pg[1], b: pg[2], s: fmt((Date.now() - t0) / 1000) }) : t('serverReading', { s: fmt((Date.now() - t0) / 1000) }));
       job.prog = pg && +pg[2] ? +pg[1] / +pg[2] : null; renderJobs();
       await sleep(2500);
     }
   }
-  async function done(job, added, aviso) {
-    L.jobs.delete(job.key);
+  async function done(job, added, aviso, status) {
+    // leitura no servidor: o item fica na lista com o resumo e as etapas, até a pessoa fechar
+    if (job.serverId) {
+      job.state = status === 'pausada' ? 'pausa' : added.length ? 'ok' : 'err';
+      job.msg = status === 'pausada' ? t('importPaused', { f: job.name, a: aviso || '' }) : t('importDone', { f: job.name, n: added.length }) + (aviso ? ' ' + aviso : '');
+      if (!added.length || aviso || status === 'pausada') job.aberto = true;
+    } else L.jobs.delete(job.key);
     app.avisos?.();
     if (L.lib.kind === 'local' || !job.serverId) await refresh(); else renderAll();
     if (L.view !== 'all') { L.view = 'all'; L.q = ''; $('#q').value = ''; }
@@ -899,6 +957,7 @@ export function createLibraryUI(app) {
     $('#pl-shuffle').addEventListener('click', () => { const l = viewSongs(); if (!l.length) return; L.shuffle = true; syncShuffle(); playSong(l[Math.floor(Math.random() * l.length)].id); });
     let deb; $('#q').addEventListener('input', e => { clearTimeout(deb); deb = setTimeout(() => { L.q = e.target.value; renderTracks(); }, 150); });
     $('#pl-select').addEventListener('click', () => setSelecting(!L.selecting));
+    $('#pl-imports').addEventListener('click', abrirHistorico);
     $('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b && !b.disabled) selAction(b.dataset.s, b).catch(ex => toast(ex.message)); });
     $('#tracks').addEventListener('click', e => {
       const li = e.target.closest('.trk'); if (!li) return;
@@ -922,9 +981,17 @@ export function createLibraryUI(app) {
     sec.addEventListener('dragleave', e => { if (!sec.contains(e.relatedTarget)) dz.classList.remove('over'); });
     sec.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); if (e.dataTransfer?.files?.length) importFiles([...e.dataTransfer.files]); });
     $('#jobs').addEventListener('click', e => {
+      const d = e.target.closest('[data-ev]');
+      if (d) {
+        const job = L.jobs.get(d.closest('.job')?.dataset.k); if (!job) return;
+        const id = +d.dataset.ev; job.evAbertos ||= new Set();
+        if (job.evAbertos.has(id)) job.evAbertos.delete(id); else job.evAbertos.add(id);
+        renderJobs(); $(`#jobs [data-ev="${id}"]`)?.focus(); return;
+      }
       const b = e.target.closest('[data-job]'); if (!b) return;
       const job = L.jobs.get(b.dataset.job); if (!job) return;
       if (b.dataset.a === 'dismiss') { L.jobs.delete(job.key); renderJobs(); }
+      if (b.dataset.a === 'steps') { job.aberto = !job.aberto; renderJobs(); $(`#jobs [data-job="${job.key}"][data-a="steps"]`)?.focus(); }
       if (b.dataset.a === 'retry') { L.jobs.delete(job.key); renderJobs(); if (job.files) importProject(job.files); else importFile(job.file); }
       if (b.dataset.a === 'manual') openManual(job);
     });

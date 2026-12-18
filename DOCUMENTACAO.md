@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.12.0-alpha)
+# Tocata — documentação técnica (v0.13.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -188,3 +188,8 @@ Consentimento versionado (`2026-12-01`) gravado no cadastro ou no aceite do conv
 **Importação pausada.** `processar` → `pausar()`: grava as músicas já lidas (`gravarMusicas(…, { final: false })`), põe `status='pausada'`, `retomar_em`, `pausas`, aviso com a hora (fuso `TZ`, padrão America/Sao_Paulo) e o código do erro, notifica na 1ª pausa e agenda a retomada (também no início do servidor). Depois de `OMR_PAUSAS_MAX` (48) pausas, fica o que foi lido. `gravarMusicas` grava aos poucos: `importacoes.gravadas` guarda `[{ id, k }]` (k = título normalizado + ordem) desta leitura; músicas já gravadas não se repetem, cada nova substitui a de mesmo título da leitura anterior, e no fim saem as que sobraram da anterior. O status `pausada` entrou no CHECK da tabela (a migração refaz a tabela `importacoes` preservando dados e índices). No navegador, "pausada" conclui o trabalho da fila com o aviso; quando chega a notificação de importação, a biblioteca se atualiza.
 
 **Pautas por clave (`leiauteDoXml`).** Claves no início das linhas (fonte musical, margem esquerda): Maestro/Opus `&` sol, `V` sol 8ª abaixo, `?` fá, `B` dó; SMuFL `U+E050/E052/E062/E05C`; Unicode 𝄞 𝄢 𝄡. Chaves `{` na margem = sistemas com piano. Rótulos = texto à esquerda de uma clave, na altura da pauta. Papel: `piano` (chave, ou sol+fá em pares sem letra), `misto` (mais pautas que 2× chaves: canto/instrumentos + piano), `canto` (letra), `instrumento` (uma clave sem letra), `partitura` (sem informação). `vozDaPagina` decide continuação (mesma voz) ou partes paralelas (`@compasso 1`). `grupoNote` descreve cada caso à IA (nome do @part pelo rótulo, @clef, @track Piano).
+
+
+## v0.13 — passo a passo da importação
+
+Tabela `importacao_eventos(importacao_id, quando, nivel: info|ok|aviso|erro, etapa, texto, detalhe, tecnico)`. `lerEmLotes(…, { aoEvento })` emite as etapas da leitura (`arquivo`, `estrutura`, `lote`, `musica`, `pagina`, `limite`, `retomada`, `leitura`); um evento com `texto_musica` é resumido no servidor (`evento()`: tracks, compassos, notas, letra). O servidor acrescenta `fila`, `inicio`, `gravacao`, `pausa` e `fim`. Os textos não citam provedor nem chave; a mensagem do provedor vai em `tecnico`, devolvido só a administradores. `GET /api/importacoes/:id/eventos?desde=<id>` (de um projeto, os eventos de todas as partes); "Ler de novo" apaga os eventos anteriores. No navegador, `puxarEventos` acompanha a fila a cada 2,5 s; o item terminado fica com o resumo e as etapas; o botão de histórico (`#pl-imports`, só no servidor) lista `GET /api/importacoes`. `estruturaDoTexto` devolve `motivo` quando a estrutura não serve. Limite de músicas por usuário: `MAX_MUSICAS` (2000).
