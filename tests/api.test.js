@@ -20,11 +20,14 @@ const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
 const mock = { chamadas: [] };
 const COLETANEA = '@title Valsa da Lua\n@composer Anônimo\n@pages 1\n@tempo 90\n@time 3/4\n@key 0\n@part Melodia\nE4 F4 G4 | C5:h. | B4 A4 G4 | C5:h.\n@title Marcha Soldado\n@pages 2\n@tempo 110\n@time 2/4\n@key 0\n@part Melodia\nC5 C5 | G4:h | E5 E5 | C5:h';
 const http = require('node:http');
+let cotaUsada = false;
 const mockSrv = http.createServer((rq, rs) => {
   let b = ''; rq.on('data', c => { b += c; }); rq.on('end', () => {
     const j = JSON.parse(b); mock.chamadas.push(j);
     const doc = Buffer.from(j.messages[0].content[0].source.data, 'base64').toString();
     let text = COLETANEA, stop = 'end_turn';
+    // limite de uso: a 1ª leitura de "COTA" responde 429 (Retry-After 2 s); a importação pausa e continua sozinha
+    if (doc.includes('COTA') && !cotaUsada) { cotaUsada = true; rs.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' }); return rs.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'Number of requests has exceeded your rate limit' } })); }
     if (doc.includes('FALHA')) { rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada do provedor anthropic' } })); }
     if (doc.includes('MELODIA')) text = '@title Ave Maria\n@tempo 80\n@time 4/4\n@key 0\n@part Melodia\nC4 D4 E4 F4 | G4:w';
     if (doc.includes('HARMONIA')) text = '@title Ave Maria (harmonia)\n@time 4/4\n@part Piano\n@clef F\nC3:w | G2:w';
@@ -305,6 +308,19 @@ async function esperarImportacao(j, id) {
     assert.ok((await req(teo, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => /renovados/.test(n.texto)));
     assert.equal((await req(teo, 'GET', '/api/admin/codigos')).s, 403);
     assert.equal((await req(root, 'DELETE', `/api/admin/codigos/${novo.codigo}`)).s, 200);
+  });
+  await t('limite de uso da IA: a importação pausa (sem erro), avisa e continua sozinha', async () => {
+    if (!comIA) return;
+    const imp = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 COTA coletanea'), { 'content-type': 'application/pdf', 'x-arquivo': 'cota.pdf' });
+    let st, viuPausa = false;
+    for (let i = 0; i < 100; i++) {
+      st = (await req(prof, 'GET', `/api/importacoes/${imp.b.id}`)).b; if (process.env.DEPURAR) console.log(st.status, st.aviso);
+      if (st.status === 'pausada') { viuPausa = true; assert.match(st.aviso, /continua sozinha/); assert.match(st.aviso, /Código: E\d{5}/); assert.ok(st.retomar_em); assert.doesNotMatch(st.aviso, /anthropic|claude|rate/i); }
+      if (st.status === 'concluida' || st.status === 'erro') break;
+      await new Promise(ok => setTimeout(ok, 100));
+    }
+    assert.ok(viuPausa); assert.equal(st.status, 'concluida', st.erro); assert.ok(st.musicas >= 1);
+    assert.ok((await req(prof, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => n.tipo === 'importacao' && /concluída/.test(n.texto)));
   });
   await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {
     const cria = async (titulo, j = prof) => (await req(j, 'POST', '/api/partituras', { titulo, texto: '@part M\nC4 D4 E4 F4' })).b.id;

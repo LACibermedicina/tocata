@@ -750,7 +750,9 @@ const app = {
   setCoach,
   refreshOMR: () => libUI?.refreshProvider(),
   // depois de importar ou praticar, o saldo de créditos e as notificações se atualizam
-  avisos: () => srv?.atualizarAvisos?.()
+  avisos: () => srv?.atualizarAvisos?.(),
+  // importação que terminou (ou pausou) em segundo plano: atualiza a lista
+  recarregarBiblioteca: () => libUI?.recarregar?.()
 };
 
 function boot() {

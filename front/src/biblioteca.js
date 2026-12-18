@@ -436,7 +436,8 @@ export function createLibraryUI(app) {
         if (e.passageiro && ++falhas <= 60) { job.msg = t('serverRestarting'); job.prog = null; renderJobs(); await sleep(5000); continue; }
         job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return;
       }
-      if (st.status === 'concluida') {
+      // pausada pelo limite de uso da IA: as músicas já lidas entram agora; o resto chega sozinho depois
+      if (st.status === 'concluida' || st.status === 'pausada') {
         await refresh();
         return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso);
       }
@@ -961,6 +962,7 @@ export function createLibraryUI(app) {
       refreshProvider();
       resumeServerJobs();
     },
+    recarregar: () => L.lib ? refresh() : null,
     relang() { if (L.lib) renderAll(); syncRepeat(); $('#pb-pos').setAttribute('aria-label', t('position')); if (L.provider !== undefined) $('#omr-note').textContent = L.provider ? (L.provider.kind === 'server' ? t('aiServer') : t('aiArtifact')) : t('noAI'); },
     onListenEnd() { next(true); },
     togglePlayer, tick, toast, refreshProvider,

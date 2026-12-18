@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS auditoria(id INTEGER PRIMARY KEY, quando TEXT NOT NUL
 CREATE INDEX IF NOT EXISTS ix_praticas_u ON praticas(usuario_id, criado_em);
 CREATE INDEX IF NOT EXISTS ix_part_dono ON partituras(dono_id);
 CREATE TABLE IF NOT EXISTS importacoes(id INTEGER PRIMARY KEY, dono_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, arquivo TEXT NOT NULL, tipo TEXT NOT NULL, tamanho INTEGER,
-  status TEXT NOT NULL CHECK (status IN ('na_fila','lendo','concluida','erro')), erro TEXT, aviso TEXT, musicas INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, concluido_em TEXT);
+  status TEXT NOT NULL CHECK (status IN ('na_fila','lendo','concluida','erro','pausada')), erro TEXT, aviso TEXT, musicas INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL, concluido_em TEXT);
 CREATE INDEX IF NOT EXISTS ix_imp_dono ON importacoes(dono_id, id);
 CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, dono_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, nome TEXT NOT NULL, criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, item TEXT NOT NULL, posicao INTEGER NOT NULL, PRIMARY KEY(playlist_id, item));`);
@@ -68,6 +68,21 @@ CREATE TABLE IF NOT EXISTS playlist_itens(playlist_id INTEGER NOT NULL REFERENCE
   // v0.10: créditos tm3d por usuário, projetos de importação (vários arquivos, uma música), log de erros e notificações
   add('usuarios', [['creditos', 'REAL NOT NULL DEFAULT 100'], ['creditos_usados', 'REAL NOT NULL DEFAULT 0'], ['promocional', 'INTEGER NOT NULL DEFAULT 0'], ['renovacoes', 'INTEGER NOT NULL DEFAULT 0'], ['codigo_teste', 'TEXT']]);
   add('importacoes', [['projeto', 'TEXT'], ['projeto_total', 'INTEGER'], ['projeto_ordem', 'INTEGER'], ['resultado', 'TEXT'], ['cobrado', 'INTEGER NOT NULL DEFAULT 0']]);
+  // v0.12: leitura pausada pelo limite de uso da IA (continua sozinha) e músicas gravadas aos poucos
+  add('importacoes', [['gravadas', 'TEXT'], ['pausas', 'INTEGER NOT NULL DEFAULT 0'], ['retomar_em', 'TEXT']]);
+  // o estado "pausada" exige refazer a tabela (o SQLite não altera um CHECK): copia tudo para uma tabela nova
+  const sqlImp = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='importacoes'").get()?.sql || '';
+  if (sqlImp.includes("'concluida','erro')") && !sqlImp.includes("'pausada'")) {
+    const indices = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='importacoes' AND sql IS NOT NULL").all().map(x => x.sql);
+    const cols = db.prepare('PRAGMA table_info(importacoes)').all().map(c => `"${c.name}"`).join(',');
+    db.exec('PRAGMA foreign_keys=OFF'); db.exec('BEGIN');
+    try {
+      db.exec(sqlImp.replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?importacoes"?/i, 'CREATE TABLE importacoes_v12').replace("'concluida','erro')", "'concluida','erro','pausada')"));
+      db.exec(`INSERT INTO importacoes_v12(${cols}) SELECT ${cols} FROM importacoes; DROP TABLE importacoes; ALTER TABLE importacoes_v12 RENAME TO importacoes;`);
+      for (const ix of indices) db.exec(ix);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys=ON'); }
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS erros(id INTEGER PRIMARY KEY, quando TEXT NOT NULL, usuario_id INTEGER, rota TEXT, status INTEGER, mensagem TEXT NOT NULL, detalhe TEXT, resolvido_em TEXT, resolvido_por INTEGER);
   CREATE TABLE IF NOT EXISTS notificacoes(id INTEGER PRIMARY KEY, usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, quando TEXT NOT NULL, tipo TEXT NOT NULL, texto TEXT NOT NULL, codigo TEXT, lida_em TEXT);
   CREATE INDEX IF NOT EXISTS ix_not_u ON notificacoes(usuario_id, id);
@@ -580,40 +595,90 @@ async function processar(id) {
     const pecas = r.formato === 'musicxml' ? [{ title: base, text: r.texto, pages: '' }] : M.splitPieces(r.texto, { fallbackTitle: base });
     gravarMusicas(imp, [id], pecas, r);
   } catch (e) {
+    if (e.pausa && db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return pausar(imp, e, cobrar);
     const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 500, mensagem: `importação falhou: ${imp.arquivo}`, detalhe: e.stack || e.message });
     db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(`Código do erro: ${codigo}`, agora(), id);
     if (imp.projeto) fecharProjeto(imp.projeto);
   }
 }
-// grava as músicas lidas (substitui as da leitura anterior do mesmo arquivo/projeto) e fecha as importações
-function gravarMusicas(imp, ids, pecas, r) {
-  if (!pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
+// Limite de uso da IA (cota do dia/minuto) ou provedor sem crédito: a leitura pausa sem perder nada. As músicas já lidas
+// entram na biblioteca agora; o ponto de parada fica salvo e a leitura continua sozinha na hora marcada.
+const PAUSAS_MAX = +(env('OMR_PAUSAS_MAX') || 48);
+const horaBR = ms => new Date(ms).toLocaleString('pt-BR', { timeZone: env('TZ') || 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+function agendarRetomada(id, ms) {
+  const t = setTimeout(() => {
+    const x = db.prepare('SELECT status FROM importacoes WHERE id=?').get(id);
+    if (x?.status === 'pausada') { db.prepare("UPDATE importacoes SET status='na_fila', retomar_em=NULL WHERE id=?").run(id); enfileirar(id); }
+  }, Math.max(0, Math.min(ms, 2 ** 31 - 1)));
+  t.unref?.();
+}
+function pausar(imp, e, cobrar) {
+  const id = imp.id, pausas = (imp.pausas || 0) + 1;
+  if (e.feitas) cobrar(e.feitas);
+  let lidas = 0;
+  if (e.parcial && !imp.projeto) {
+    try { lidas = gravarMusicas(imp, [id], M.splitPieces(e.parcial.texto, { fallbackTitle: imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura' }), e.parcial, { final: false }); }
+    catch (x) { console.error('[importacao]', id, 'gravação parcial:', x.message); }
+  }
+  const quanto = e.musicas ? `${e.lidas ?? lidas} de ${e.musicas} músicas lidas` : `${e.feitas || 0} de ${e.total || '?'} páginas lidas`;
+  if (pausas > PAUSAS_MAX) {
+    // desiste depois de muitas tentativas: fica o que foi lido, e "Ler de novo" recomeça quando houver cota
+    const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 429, mensagem: `importação interrompida após ${PAUSAS_MAX} pausas: ${imp.arquivo}`, detalhe: e.message });
+    db.prepare("UPDATE importacoes SET status=?, erro=?, aviso=?, concluido_em=?, parcial=NULL, gravadas=NULL, retomar_em=NULL WHERE id=?")
+      .run(lidas ? 'concluida' : 'erro', lidas ? null : `Código do erro: ${codigo}`, lidas ? `${quanto}. A leitura parou; use "Ler de novo o arquivo" mais tarde. Código: ${codigo}.` : null, agora(), id);
+    return;
+  }
+  const ate = Date.now() + e.pausa;
+  const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 429, mensagem: `importação pausada (${pausas}ª vez): ${e.semCredito ? 'nenhum provedor de IA com crédito' : 'limite de uso da IA'} — ${imp.arquivo}`, detalhe: e.message, avisar: pausas === 1 });
+  db.prepare("UPDATE importacoes SET status='pausada', aviso=?, retomar_em=?, pausas=? WHERE id=?")
+    .run(`${quanto}. A leitura atingiu o limite de uso e continua sozinha em ${horaBR(ate)}; as músicas já lidas estão na sua lista. Código: ${codigo}.`, new Date(ate).toISOString(), pausas, id);
+  if (pausas === 1) notificar(imp.dono_id, 'importacao', `Leitura de ${imp.arquivo} pausada: ${quanto}. Continua sozinha em ${horaBR(ate)}.`);
+  agendarRetomada(id, e.pausa);
+}
+// grava as músicas lidas. Cada leitura guarda em importacoes.gravadas as que já gravou: numa pausa, as lidas entram na
+// lista e as seguintes vêm depois, sem duplicar; cada música nova substitui a de mesmo título da leitura anterior, e no
+// fim saem as que sobraram da leitura anterior.
+const normTit = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+function gravarMusicas(imp, ids, pecas, r, { final = true } = {}) {
+  if (final && !pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
   const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
   const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
-  let n = 0, cabe = 0;
+  let gravadas = []; try { gravadas = JSON.parse(db.prepare('SELECT gravadas FROM importacoes WHERE id=?').get(ids[0])?.gravadas || '[]'); } catch (e) { gravadas = []; }
+  gravadas = gravadas.filter(g => db.prepare('SELECT 1 FROM partituras WHERE id=?').get(g.id)); // o usuário pode ter excluído
+  const feitas = new Set(gravadas.map(g => g.k)), nossas = new Set(gravadas.map(g => g.id));
+  const apagar = ptId => { db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(ptId)); db.prepare('DELETE FROM partituras WHERE id=?').run(ptId); };
+  const antigas = () => ids.flatMap(x => db.prepare('SELECT id,titulo FROM partituras WHERE importacao_id=?').all(x)).filter(pt => !nossas.has(pt.id));
+  const vezes = new Map();
+  let cabe = 0, fora = 0;
   db.exec('BEGIN');
   try {
-    for (const x of ids) {
-      for (const pt of db.prepare('SELECT id FROM partituras WHERE importacao_id=?').all(x)) db.prepare('DELETE FROM playlist_itens WHERE item=?').run(String(pt.id));
-      db.prepare('DELETE FROM partituras WHERE importacao_id=?').run(x);
-    }
     cabe = Math.max(0, 500 - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
-    pecas.slice(0, cabe).forEach((pc, i) => {
+    pecas.forEach((pc, i) => {
+      const t = normTit(pc.title); const k = `${t}#${vezes.get(t) || 0}`; vezes.set(t, (vezes.get(t) || 0) + 1);
+      if (feitas.has(k)) return;
       const a = analisar(pc.text);
       if (!a.temNotas) return;
+      const velha = antigas().find(pt => normTit(pt.titulo) === t);
+      if (velha) apagar(velha.id); else if (cabe <= 0) { fora++; return; } else cabe--;
       const revisar = a.revisar + (r.truncado && i === pecas.length - 1 ? 1 : 0);
-      ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.origem || imp.arquivo, 120), agora(), agora(), ids[0], limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
-      n++;
+      const res = ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.origem || imp.arquivo, 120), agora(), agora(), ids[0], limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
+      const novo = Number(res.lastInsertRowid);
+      gravadas.push({ id: novo, k }); feitas.add(k); nossas.add(novo);
     });
+    if (final) for (const pt of antigas()) apagar(pt.id);
+    db.prepare('UPDATE importacoes SET gravadas=?, musicas=? WHERE id=?').run(final ? null : JSON.stringify(gravadas), gravadas.length, ids[0]);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
+  const n = gravadas.length;
+  if (!final) return n;
   if (!n) throw new Error('nenhuma nota encontrada no arquivo');
   // o que deu errado na leitura vai para o log de erros; o usuário vê só o código
   const det = [r.truncado ? 'resposta da IA cortada por tamanho' : '', r.falhas?.length ? `páginas não lidas: ${r.falhas.join(', ')}` : ''].filter(Boolean).join('; ');
   const codigo = det ? registrarErro({ uid: imp.dono_id, rota: `importação ${ids.join(',')}`, status: 206, mensagem: `leitura incompleta: ${imp.arquivo}`, detalhe: `${det} (motor: ${r.motor || '?'})` }) : null;
   const aviso = [r.falhas?.length ? `Algumas páginas não foram lidas (${r.falhas.join(', ')}): use "Ler de novo o arquivo" mais tarde.` : '', r.truncado ? 'Algumas músicas podem estar incompletas: confira as marcadas para revisar.' : '',
-    pecas.length > cabe ? `Limite de 500 músicas: ${pecas.length - cabe} ficaram de fora.` : '', codigo ? `Código: ${codigo}.` : ''].filter(Boolean).join(' ') || null;
-  ids.forEach((x, k) => db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL, progresso=NULL WHERE id=? AND status<>'erro'").run(k ? 0 : n, aviso, agora(), x));
+    fora ? `Limite de 500 músicas: ${fora} ficaram de fora.` : '', codigo ? `Código: ${codigo}.` : ''].filter(Boolean).join(' ') || null;
+  ids.forEach((x, k) => db.prepare("UPDATE importacoes SET status='concluida', musicas=?, aviso=?, concluido_em=?, parcial=NULL, progresso=NULL, retomar_em=NULL WHERE id=? AND status<>'erro'").run(k ? 0 : n, aviso, agora(), x));
+  if (imp.pausas) notificar(imp.dono_id, 'importacao', `Leitura de ${imp.arquivo} concluída: ${n} música(s).`);
   auditar(imp.dono_id, 'importacao_concluida', `${ids.join(',')}: ${n} música(s), ${r.motor}`, null);
   return n;
 }
@@ -634,7 +699,7 @@ function fecharProjeto(projeto) {
     for (const x of lidas) db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=? WHERE id=?").run(`Código do erro: ${codigo}`, agora(), x.id);
   }
 }
-const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em,progresso';
+const IMP_CAMPOS = 'id,arquivo,tipo,tamanho,status,erro,aviso,musicas,criado_em,concluido_em,progresso,retomar_em';
 rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
   if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/importacoes');
@@ -713,7 +778,7 @@ rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
   const todas = imp.projeto ? db.prepare('SELECT id,status FROM importacoes WHERE projeto=?').all(imp.projeto) : [imp];
   if (todas.some(x => ['na_fila', 'lendo'].includes(x.status))) return erro(res, 409, 'A leitura ainda está em andamento.');
   for (const x of todas) {
-    db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, resultado=NULL, cobrado=0, concluido_em=NULL WHERE id=?").run(x.id);
+    db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, aviso=NULL, progresso=NULL, parcial=NULL, resultado=NULL, cobrado=0, concluido_em=NULL, gravadas=NULL, pausas=0, retomar_em=NULL WHERE id=?").run(x.id);
     enfileirar(x.id);
   }
   auditar(u.id, 'importacao_relida', todas.map(x => x.id).join(','), ip);
@@ -1183,7 +1248,10 @@ const server = http.createServer(async (req, res) => {
   estatico(req, res, p);
 });
 // retoma leituras interrompidas por reinício (o arquivo original fica guardado)
-musica.then(() => { for (const r of db.prepare("SELECT id FROM importacoes WHERE status IN ('na_fila','lendo') ORDER BY id").all()) { db.prepare("UPDATE importacoes SET status='na_fila' WHERE id=?").run(r.id); enfileirar(r.id); } });
+musica.then(() => {
+  for (const r of db.prepare("SELECT id FROM importacoes WHERE status IN ('na_fila','lendo') ORDER BY id").all()) { db.prepare("UPDATE importacoes SET status='na_fila' WHERE id=?").run(r.id); enfileirar(r.id); }
+  for (const r of db.prepare("SELECT id, retomar_em FROM importacoes WHERE status='pausada'").all()) agendarRetomada(r.id, (Date.parse(r.retomar_em) || 0) - Date.now());
+});
 // limpeza: sessões vencidas e links vencidos ou usados há mais de 30 dias
 const limpar = () => { db.prepare('DELETE FROM sessoes WHERE expira < ?').run(agora()); db.prepare('DELETE FROM credenciais_temp WHERE expira < ? OR usado_em < ?').run(new Date(Date.now() - 30 * 864e5).toISOString(), new Date(Date.now() - 30 * 864e5).toISOString()); };
 limpar(); setInterval(limpar, 3600e3).unref();

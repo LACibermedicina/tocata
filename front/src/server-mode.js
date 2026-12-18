@@ -274,6 +274,7 @@ function avisos(srv, app, chip) {
   async function atualizar() {
     try {
       const [n, s] = await Promise.all([api('GET', 'api/eu/notificacoes'), api('GET', 'api/sessao')]);
+      if (n.notificacoes.some(x => x.tipo === 'importacao' && !x.lida_em && !lista.some(y => y.id === x.id)) && lista.length) app.recarregarBiblioteca?.();
       lista = n.notificacoes;
       const b = chip.querySelector('#notif-n'); b.textContent = n.nao_lidas ? (n.nao_lidas > 9 ? '9+' : n.nao_lidas) : '';
       bN.setAttribute('aria-label', `${app.t('notifications')}${n.nao_lidas ? ` (${n.nao_lidas} novas)` : ''}`);
