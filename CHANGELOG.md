@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.13.1-alpha — 2026-12-18
+- **Chaves reserva do Gemini:** além de `GEMINI_API_KEY`, o servidor aceita `GEMINI_API_KEY_2` … `GEMINI_API_KEY_9` e `GEMINI_API_KEYS` (várias, separadas por vírgula). Cada chave (projeto do Google) tem a sua cota: quando uma esgota ou é recusada, ela descansa até liberar e a leitura segue na próxima, sem pausa. Só quando todas estão sem cota a leitura espera ou pausa (até a primeira liberar). Depois do Gemini, os outros provedores de `AI_ORDER` continuam como reserva.
+- Testes: 18 de leitura por IA.
+
 ## v0.13.0-alpha — 2026-12-18
 - **Passo a passo da importação:** cada leitura registra o que está sendo feito, e o item da fila mostra a etapa atual ("Música 37 de 196: 037 (p. 75–76: canto + piano)…"). "Etapas" abre a lista completa, com hora e cor por tipo (andamento, concluído, aviso, erro); "ver detalhes" expande cada etapa: a estrutura encontrada (que páginas formam cada música, canto/piano/instrumento, letra por sistema, andamento), o resumo de cada música lida (tracks, compassos, notas, se tem letra), as páginas puladas, as que ficaram de fora e por quê, as pausas pelo limite de uso e a lista final de músicas gravadas. O administrador vê também o detalhe técnico de cada falha.
 - **O resultado não some mais:** ao terminar, o item fica na lista com o resumo (músicas gravadas, pausada até que horas, ou o erro com o código) até a pessoa fechar; se nada foi gravado, as etapas já abrem sozinhas.

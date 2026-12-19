@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.13.0-alpha)
+# Tocata — documentação técnica (v0.13.1-alpha)
 
 ## 1. Estrutura
 ```
@@ -193,3 +193,8 @@ Consentimento versionado (`2026-12-01`) gravado no cadastro ou no aceite do conv
 ## v0.13 — passo a passo da importação
 
 Tabela `importacao_eventos(importacao_id, quando, nivel: info|ok|aviso|erro, etapa, texto, detalhe, tecnico)`. `lerEmLotes(…, { aoEvento })` emite as etapas da leitura (`arquivo`, `estrutura`, `lote`, `musica`, `pagina`, `limite`, `retomada`, `leitura`); um evento com `texto_musica` é resumido no servidor (`evento()`: tracks, compassos, notas, letra). O servidor acrescenta `fila`, `inicio`, `gravacao`, `pausa` e `fim`. Os textos não citam provedor nem chave; a mensagem do provedor vai em `tecnico`, devolvido só a administradores. `GET /api/importacoes/:id/eventos?desde=<id>` (de um projeto, os eventos de todas as partes); "Ler de novo" apaga os eventos anteriores. No navegador, `puxarEventos` acompanha a fila a cada 2,5 s; o item terminado fica com o resumo e as etapas; o botão de histórico (`#pl-imports`, só no servidor) lista `GET /api/importacoes`. `estruturaDoTexto` devolve `motivo` quando a estrutura não serve. Limite de músicas por usuário: `MAX_MUSICAS` (2000).
+
+
+## v0.13.1 — chaves reserva do Gemini
+
+`chavesGemini()` junta `GEMINI_API_KEY`, `GEMINI_API_KEYS` (vírgula) e `GEMINI_API_KEY_2…9`, sem repetir. `chamarGemini` tenta as chaves em ordem (e, em cada uma, `GEMINI_MODEL` e `GEMINI_FALLBACK_MODELS`); 429 deixa a chave descansando (`descansoGemini`, motivo "limite") pelo `retryDelay`/mínimo, ou 1 h na cota diária; 401/403 por 6 h (motivo "recusada"). Se todas estão descansando e alguma por limite, lança 429 com `espera` até a primeira liberar — a leitura espera ou pausa; se todas foram recusadas, é erro de chave. O estado de descanso fica na memória do processo.

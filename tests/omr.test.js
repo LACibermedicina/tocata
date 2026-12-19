@@ -16,6 +16,13 @@ const srv = http.createServer((rq, rs) => {
     // hinário com marcadores de página: capa, cabeçalho repetido, continuação entre lotes e uma página esquecida
     // hinário real: página do canto e página do piano com o mesmo número, ambas desde o compasso 1; depois o 002
     // estrutura já dada pelo texto do PDF: devolve canto e piano conforme o papel informado de cada página
+    // várias chaves: a "esgotada" está sem cota do dia; a "recusada" é inválida; as outras respondem
+    if (m && m[1] === 'chaves') {
+      const k = rq.headers['x-goog-api-key'];
+      if (k === 'AQ.esgotada') return env(429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota', details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } });
+      if (k === 'AQ.recusada') return env(400 + 3, { error: { code: 403, message: 'API key not valid' } });
+      return env(200, { candidates: [{ content: { parts: [{ text: `@title Lida com ${k}\n@part M\nC4 D4 E4 F4` }] }, finishReason: 'STOP' }] });
+    }
     if (m && m[1] === 'grupos') {
       const txt = j.contents[0].parts.at(-1).text;
       const titulo = (txt.match(/"@title ([^"]+)"/) || [])[1];
@@ -95,7 +102,7 @@ const srv = http.createServer((rq, rs) => {
 });
 let n = 0;
 const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
-const LIMPAR = ['OMR_URL', 'AI_ORDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODELS', 'GEMINI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL',
+const LIMPAR = ['OMR_URL', 'AI_ORDER', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODELS', 'GEMINI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL',
   'OPENAI_ALT_API_KEY', 'OPENAI_ALT_BASE_URL', 'POLLINATIONS_API_KEY', 'POLLINATIONS_BASE_URL', 'POLLINATIONS_MODEL', 'AI_POLLINATIONS_ANON'];
 const config = o => { for (const k of LIMPAR) delete process.env[k]; Object.assign(process.env, o); };
 const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
@@ -289,6 +296,19 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         const sc = parseTocata(splitPieces(r.texto)[0].text).score;
         assert.deepEqual(tracksDe(sc).map(tk => tk.nome), ['Canto', 'Violino', 'Violoncelo']);
         assert.equal(sc.measures, 2); assert.equal(sc.parts[2].clef, 'F'); assert.equal(sc.tempo, 72);
+      });
+      await t('Gemini com chaves reserva: chave sem cota ou recusada passa para a próxima; todas sem cota = limite de uso', async () => {
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.esgotada', GEMINI_API_KEY_2: 'AQ.recusada', GEMINI_API_KEYS: 'AQ.boa, AQ.esgotada', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'chaves', GEMINI_FALLBACK_MODELS: '' });
+        reqs.length = 0;
+        let r = await lerPartitura(PNG, 'image/png', { validar });
+        assert.match(r.texto, /Lida com AQ\.boa/);
+        assert.deepEqual(reqs.map(q => q.h['x-goog-api-key']), ['AQ.esgotada', 'AQ.boa']); // ordem: GEMINI_API_KEY, GEMINI_API_KEYS, _2 … (sem repetir)
+        reqs.length = 0;
+        r = await lerPartitura(PNG, 'image/png', { validar });
+        assert.deepEqual(reqs.map(q => q.h['x-goog-api-key']), ['AQ.boa']); // a esgotada descansa até liberar
+        config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.esgotada', GEMINI_API_KEY_3: 'AQ.recusada', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'chaves', GEMINI_FALLBACK_MODELS: '' });
+        const e = await lerPartitura(PNG, 'image/png', { validar, limites: new Map() }).then(() => null, x => x);
+        assert.ok(e?.pausa > 0, String(e?.message)); // nenhuma chave com cota: a leitura pausa (não dá erro)
       });
       await t('hinário canto + piano: o mesmo número em duas páginas vira uma música com as partes juntas, mesmo atravessando lotes', async () => {
         config({ AI_ORDER: 'gemini', GEMINI_API_KEY: 'AQ.chave-gemini', GEMINI_BASE_URL: B + '/gemini', GEMINI_MODEL: 'hinario' });
