@@ -4,6 +4,9 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  uploading: ['Enviando o arquivo: {a} de {b} MB', 'Uploading: {a} of {b} MB', 'Enviando: {a} de {b} MB', 'Invio: {a} di {b} MB', 'Envoi : {a} sur {b} Mo'],
+  continueImport: ['Continuar', 'Continue', 'Continuar', 'Continua', 'Continuer'],
+  importKept: ['{n} música(s) lida(s) já estão na biblioteca', '{n} song(s) already in the library', '{n} canción(es) ya en la biblioteca', '{n} brano/i già nella libreria', '{n} morceau(x) déjà dans la bibliothèque'],
   steps: ['Etapas ({n})', 'Steps ({n})', 'Etapas ({n})', 'Fasi ({n})', 'Étapes ({n})'],
   hideSteps: ['Ocultar etapas', 'Hide steps', 'Ocultar etapas', 'Nascondi fasi', 'Masquer les étapes'],
   moreDetail: ['ver detalhes', 'show details', 'ver detalles', 'dettagli', 'voir les détails'],

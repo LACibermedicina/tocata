@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.13.1-alpha)
+# Tocata — documentação técnica (v0.14.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -198,3 +198,12 @@ Tabela `importacao_eventos(importacao_id, quando, nivel: info|ok|aviso|erro, eta
 ## v0.13.1 — chaves reserva do Gemini
 
 `chavesGemini()` junta `GEMINI_API_KEY`, `GEMINI_API_KEYS` (vírgula) e `GEMINI_API_KEY_2…9`, sem repetir. `chamarGemini` tenta as chaves em ordem (e, em cada uma, `GEMINI_MODEL` e `GEMINI_FALLBACK_MODELS`); 429 deixa a chave descansando (`descansoGemini`, motivo "limite") pelo `retryDelay`/mínimo, ou 1 h na cota diária; 401/403 por 6 h (motivo "recusada"). Se todas estão descansando e alguma por limite, lança 429 com `espera` até a primeira liberar — a leitura espera ou pausa; se todas foram recusadas, é erro de chave. O estado de descanso fica na memória do processo.
+
+
+## v0.14 — importação em canções, continuar, envio em pedaços
+
+**Gravação aos poucos.** `lerEmLotes(…, { aoMusicas(texto, { completa }) })`: no modo por música, chamado depois de cada música (texto acumulado, `completa: true`); no modo por lotes, depois de cada lote (`completa: false`: a última peça pode continuar no lote seguinte e fica para depois). O servidor chama `gravarMusicas(…, { final: false, silencioso: true })`, que grava só as peças ainda não gravadas desta leitura (`importacoes.gravadas`). Num erro, o checkpoint (`parcial`) e as músicas ficam; `musicas` diz quantas já entraram.
+
+**Continuar.** `POST /api/importacoes/:id/continuar` (dono ou administrador; só `erro` ou `pausada`): volta para a fila com o checkpoint; a leitura pula o que já foi lido. "Ler de novo" (`reler`) apaga o checkpoint e recomeça.
+
+**Envio em pedaços.** `POST /api/envios { nome, tipo, tamanho }` → `{ token, pedaco }` (8 MB); `PUT /api/envios/:token/:n` (pedaços em ordem; um pedaço já recebido responde 200 sem gravar de novo; fora de ordem, 409); `POST /api/envios/:token/fim` (com os mesmos cabeçalhos de projeto) cria a importação a partir do arquivo montado. Total até `UPLOAD_MAX_MB` (300). Os pedaços ficam em `uploads/envio-<token>/`; envios abandonados há mais de um dia são apagados. O nginx continua com 25 MB por pedido (cada pedaço tem até 8 MB). No navegador, `ServerLibrary.startImport` usa pedaços acima de 8 MB e reenvia um pedaço até 6 vezes.

@@ -607,7 +607,14 @@ async function processar(id) {
         validar: temPartitura, estado,
         aoSalvar: st => db.prepare('UPDATE importacoes SET parcial=? WHERE id=?').run(JSON.stringify(st), id),
         aoProgresso: ({ feitas, total }) => { db.prepare('UPDATE importacoes SET progresso=? WHERE id=?').run(`${feitas}/${total}`, id); cobrar(feitas); },
-        aoEvento: ev => evento(id, ev)
+        aoEvento: ev => evento(id, ev),
+        // cada música lida já entra na biblioteca: num arquivo grande, um erro no meio não leva o que já foi lido
+        aoMusicas: (texto, { completa }) => {
+          if (imp.projeto) return;
+          let pecas = M.splitPieces(texto, { fallbackTitle: imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura' });
+          if (!completa) pecas = pecas.slice(0, -1); // a última pode continuar no próximo lote
+          if (pecas.length) gravarMusicas(imp, [id], pecas, { truncado: false, falhas: [] }, { final: false, silencioso: true });
+        }
       });
       if (!db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return; // conta excluída durante a leitura
       cobrar(r.paginas || 1);
@@ -625,8 +632,11 @@ async function processar(id) {
   } catch (e) {
     if (e.pausa && db.prepare('SELECT 1 FROM importacoes WHERE id=?').get(id)) return pausar(imp, e, cobrar);
     const codigo = registrarErro({ uid: imp.dono_id, rota: `importação ${id}`, status: 500, mensagem: `importação falhou: ${imp.arquivo}`, detalhe: e.stack || e.message });
-    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, parcial=NULL WHERE id=?").run(`Código do erro: ${codigo}`, agora(), id);
+    // o ponto de parada e as músicas já gravadas ficam: "Continuar" retoma dali
+    const ja = db.prepare('SELECT COUNT(*) n FROM partituras WHERE importacao_id=?').get(id).n;
+    db.prepare("UPDATE importacoes SET status='erro', erro=?, concluido_em=?, musicas=? WHERE id=?").run(`Código do erro: ${codigo}`, agora(), ja, id);
     const semNotas = /nenhuma (nota|partitura)/i.test(e.message);
+    if (ja && !e.cheia) evento(id, { nivel: 'aviso', etapa: 'gravacao', texto: `${ja} música${ja === 1 ? '' : 's'} já lida${ja === 1 ? '' : 's'} ${ja === 1 ? 'ficou' : 'ficaram'} na biblioteca. "Continuar" retoma a leitura de onde parou.` });
     if (e.cheia) evento(id, { nivel: 'erro', etapa: 'fim', texto: `Nenhuma música nova coube: a biblioteca está no limite de ${MAX_MUSICAS} músicas. Código do erro: ${codigo}.`, detalhe: 'Exclua músicas que não usa e use "Ler de novo o arquivo".' });
     else evento(id, { nivel: 'erro', etapa: 'fim', texto: semNotas ? `Nenhuma música com notas foi reconhecida no arquivo. Código do erro: ${codigo}.` : `A leitura não pôde ser concluída. Código do erro: ${codigo}.`,
       detalhe: semNotas ? 'Confira se o arquivo é uma partitura legível (não muito escura, inclinada ou cortada). Se for, use "Ler de novo o arquivo" mais tarde.' : 'Informe o código ao administrador. Se o problema for passageiro, "Ler de novo o arquivo" resolve.', tecnico: e.message });
@@ -675,7 +685,7 @@ function pausar(imp, e, cobrar) {
 // lista e as seguintes vêm depois, sem duplicar; cada música nova substitui a de mesmo título da leitura anterior, e no
 // fim saem as que sobraram da leitura anterior.
 const normTit = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-function gravarMusicas(imp, ids, pecas, r, { final = true } = {}) {
+function gravarMusicas(imp, ids, pecas, r, { final = true, silencioso = false } = {}) {
   if (final && !pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
   const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
   const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
@@ -706,8 +716,9 @@ function gravarMusicas(imp, ids, pecas, r, { final = true } = {}) {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   const n = gravadas.length;
-  const semNotas = pecas.filter(pc => !analisar(pc.text).temNotas).map(pc => pc.title);
+  const semNotas = final ? pecas.filter(pc => !analisar(pc.text).temNotas).map(pc => pc.title) : [];
   if (semNotas.length) evento(ids[0], { nivel: 'aviso', etapa: 'gravacao', texto: `${semNotas.length} trecho${semNotas.length > 1 ? 's' : ''} sem notas reconhecidas ficou de fora.`, detalhe: semNotas.join('\n') });
+  if (silencioso) { if (fora && !imp._foraAvisado) { imp._foraAvisado = true; evento(ids[0], { nivel: 'aviso', etapa: 'gravacao', texto: `Sua biblioteca chegou ao limite de ${MAX_MUSICAS} músicas: as próximas não cabem.`, detalhe: 'Exclua músicas que não usa (Selecionar → Excluir) e use "Continuar".' }); } return n; }
   // biblioteca cheia: diz claramente, em vez de "nenhuma nota"
   if (fora) evento(ids[0], { nivel: 'aviso', etapa: 'gravacao', texto: `Sua biblioteca chegou ao limite de ${MAX_MUSICAS} músicas: ${fora} música${fora > 1 ? 's' : ''} lida${fora > 1 ? 's' : ''} não coube${fora > 1 ? 'ram' : ''}.`, detalhe: 'Exclua músicas que não usa (Selecionar → Excluir) e use "Ler de novo o arquivo".' });
   if (!final) { if (n) evento(ids[0], { nivel: 'ok', etapa: 'gravacao', texto: `${n} música${n === 1 ? '' : 's'} já na biblioteca.` }); return n; }
@@ -748,27 +759,88 @@ rota('POST', '/api/importacoes', async (req, res, { u, ip }) => {
   if (!u) return erro(res, 401, 'Entre para usar a leitura por IA.');
   if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/importacoes');
   const tipo = String(req.headers['content-type'] || '').split(';')[0].trim();
-  if (!EXT[tipo]) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
-  if (!temCredito(u)) return erro(res, 402, SEM_CREDITO);
-  if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return erro(res, 429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`);
-  // projeto: vários arquivos (melodia, harmonia, outras vozes) enviados juntos para formar as mesmas músicas
-  const ptok = String(req.headers['x-projeto'] || '');
-  const projeto = /^[A-Za-z0-9_-]{8,40}$/.test(ptok) ? `${u.id}:${ptok}` : null;
-  const ptotal = projeto ? Math.max(1, Math.min(20, +req.headers['x-projeto-total'] || 1)) : null, pordem = projeto ? Math.max(0, Math.min(19, +req.headers['x-projeto-ordem'] || 0)) : null;
-  if (db.prepare("SELECT COUNT(*) n FROM importacoes WHERE dono_id=? AND status IN ('na_fila','lendo')").get(u.id).n >= (projeto ? 20 : 5)) return erro(res, 429, 'Espere terminar as leituras em andamento.');
+  const pre = preImportacao(u, req, tipo);
+  if (pre.erro) return erro(res, pre.erro[0], pre.erro[1]);
   const dados = await lerCorpo(req, 20 * 1024 * 1024);
   if (!dados.length) return erro(res, 400, 'Arquivo vazio.');
   if (tipo === 'application/pdf' && dados.subarray(0, 5).toString() !== '%PDF-') return erro(res, 400, 'O arquivo não parece um PDF.');
   const nome = limpa(decodeURIComponent(String(req.headers['x-arquivo'] || 'partitura')), 120) || 'partitura';
-  const r = db.prepare("INSERT INTO importacoes(dono_id,arquivo,tipo,tamanho,status,criado_em,projeto,projeto_total,projeto_ordem) VALUES(?,?,?,?,'na_fila',?,?,?,?)").run(u.id, nome, tipo, dados.length, agora(), projeto, ptotal, pordem);
+  json(res, 202, criarImportacao(u, ip, { nome, tipo, ...pre, gravar: arq => fs.writeFileSync(arq, dados, { mode: 0o600 }), tamanho: dados.length }));
+});
+// condições para importar (tipo, crédito, limite por hora, fila) e o projeto (vários arquivos, uma música)
+function preImportacao(u, req, tipo) {
+  if (!EXT[tipo]) return { erro: [415, 'Envie PDF, PNG, JPG ou WEBP.'] };
+  if (!temCredito(u)) return { erro: [402, SEM_CREDITO] };
+  if (!limitar('ia:' + u.id, AI_PER_HOUR, 3600e3)) return { erro: [429, `Limite de ${AI_PER_HOUR} leituras por hora atingido.`] };
+  const ptok = String(req.headers['x-projeto'] || '');
+  const projeto = /^[A-Za-z0-9_-]{8,40}$/.test(ptok) ? `${u.id}:${ptok}` : null;
+  const ptotal = projeto ? Math.max(1, Math.min(20, +req.headers['x-projeto-total'] || 1)) : null, pordem = projeto ? Math.max(0, Math.min(19, +req.headers['x-projeto-ordem'] || 0)) : null;
+  if (db.prepare("SELECT COUNT(*) n FROM importacoes WHERE dono_id=? AND status IN ('na_fila','lendo')").get(u.id).n >= (projeto ? 20 : 5)) return { erro: [429, 'Espere terminar as leituras em andamento.'] };
+  return { projeto, ptok, ptotal, pordem };
+}
+function criarImportacao(u, ip, { nome, tipo, tamanho, gravar, projeto, ptok, ptotal, pordem }) {
+  const r = db.prepare("INSERT INTO importacoes(dono_id,arquivo,tipo,tamanho,status,criado_em,projeto,projeto_total,projeto_ordem) VALUES(?,?,?,?,'na_fila',?,?,?,?)").run(u.id, nome, tipo, tamanho, agora(), projeto, ptotal, pordem);
   const id = Number(r.lastInsertRowid);
-  fs.writeFileSync(arquivoDe({ id, tipo }), dados, { mode: 0o600 });
-  auditar(u.id, 'importacao', `${id}: ${tipo} ${dados.length}B${projeto ? ` (projeto, parte ${pordem + 1}/${ptotal})` : ''}`, ip);
-  debitar(u.id, 'armazenamento_mb', dados.length / 1048576, nome);
+  gravar(arquivoDe({ id, tipo }));
+  auditar(u.id, 'importacao', `${id}: ${tipo} ${tamanho}B${projeto ? ` (projeto, parte ${pordem + 1}/${ptotal})` : ''}`, ip);
+  debitar(u.id, 'armazenamento_mb', tamanho / 1048576, nome);
   evento(id, { etapa: 'fila', texto: `Arquivo recebido${projeto ? ` (parte ${pordem + 1} de ${ptotal} da mesma música)` : ''}; aguardando a vez na fila de leitura.` });
   enfileirar(id);
-  json(res, 202, { id, status: 'na_fila', arquivo: nome, projeto: projeto ? ptok : null });
+  return { id, status: 'na_fila', arquivo: nome, projeto: projeto ? ptok : null };
+}
+
+// ---------- envio em partes (arquivos grandes) ----------
+// O navegador manda o arquivo em pedaços de até 8 MB; um pedaço que falha é reenviado sozinho, sem perder o resto.
+// No fim, o arquivo montado vira uma importação como qualquer outra.
+const PEDACO_MAX = 9 * 1024 * 1024, UPLOAD_MAX = (+env('UPLOAD_MAX_MB') || 300) * 1024 * 1024;
+const dirEnvio = tok => path.join(DATA_DIR, 'uploads', `envio-${tok}`);
+const metaEnvio = tok => { try { return JSON.parse(fs.readFileSync(path.join(dirEnvio(tok), 'meta.json'), 'utf8')); } catch (e) { return null; } };
+rota('POST', '/api/envios', async (req, res, { u }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const b = await lerJSON(req);
+  const tamanho = +b.tamanho, tipo = String(b.tipo || '');
+  if (!EXT[tipo]) return erro(res, 415, 'Envie PDF, PNG, JPG ou WEBP.');
+  if (!(tamanho > 0)) return erro(res, 400, 'Arquivo vazio.');
+  if (tamanho > UPLOAD_MAX) return erro(res, 413, `Arquivo grande demais (máximo ${Math.round(UPLOAD_MAX / 1048576)} MB).`);
+  const tok = crypto.randomBytes(12).toString('hex');
+  fs.mkdirSync(dirEnvio(tok), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dirEnvio(tok), 'meta.json'), JSON.stringify({ uid: u.id, nome: limpa(b.nome, 120) || 'partitura', tipo, tamanho, recebido: 0, pedacos: 0, criado: Date.now() }));
+  json(res, 201, { token: tok, pedaco: 8 * 1024 * 1024 });
 });
+rota('PUT', '/api/envios/:tok/:n', async (req, res, { u, p }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const tok = String(p.tok), n = +p.n;
+  const m = /^[a-f0-9]{24}$/.test(tok) ? metaEnvio(tok) : null;
+  if (!m || m.uid !== u.id) return erro(res, 404, 'Envio não encontrado.');
+  const dados = await lerCorpo(req, PEDACO_MAX);
+  if (n < m.pedacos) return json(res, 200, { recebido: m.recebido, pedacos: m.pedacos }); // pedaço repetido (reenvio): já está
+  if (n !== m.pedacos) return erro(res, 409, `Esperava o pedaço ${m.pedacos}.`);
+  if (m.recebido + dados.length > m.tamanho) return erro(res, 400, 'O arquivo ficou maior que o informado.');
+  fs.appendFileSync(path.join(dirEnvio(tok), 'dados'), dados, { mode: 0o600 });
+  m.recebido += dados.length; m.pedacos++;
+  fs.writeFileSync(path.join(dirEnvio(tok), 'meta.json'), JSON.stringify(m));
+  json(res, 200, { recebido: m.recebido, pedacos: m.pedacos });
+});
+rota('POST', '/api/envios/:tok/fim', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const tok = String(p.tok);
+  const m = /^[a-f0-9]{24}$/.test(tok) ? metaEnvio(tok) : null;
+  if (!m || m.uid !== u.id) return erro(res, 404, 'Envio não encontrado.');
+  if (m.recebido !== m.tamanho) return erro(res, 409, `Faltam ${m.tamanho - m.recebido} bytes do arquivo.`);
+  const arq = path.join(dirEnvio(tok), 'dados');
+  const fd = fs.openSync(arq, 'r'), ini = Buffer.alloc(5); fs.readSync(fd, ini, 0, 5, 0); fs.closeSync(fd);
+  if (m.tipo === 'application/pdf' && ini.toString() !== '%PDF-') { fs.rmSync(dirEnvio(tok), { recursive: true, force: true }); return erro(res, 400, 'O arquivo não parece um PDF.'); }
+  if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/envios/fim');
+  const pre = preImportacao(u, req, m.tipo);
+  if (pre.erro) return erro(res, pre.erro[0], pre.erro[1]);
+  const r = criarImportacao(u, ip, { nome: m.nome, tipo: m.tipo, tamanho: m.tamanho, ...pre, gravar: dest => { fs.renameSync(arq, dest); fs.chmodSync(dest, 0o600); } });
+  fs.rmSync(dirEnvio(tok), { recursive: true, force: true });
+  json(res, 202, r);
+});
+// envios abandonados há mais de um dia são apagados
+setInterval(() => {
+  try { for (const d of fs.readdirSync(path.join(DATA_DIR, 'uploads'))) if (d.startsWith('envio-')) { const m = metaEnvio(d.slice(6)); if (!m || Date.now() - m.criado > 864e5) fs.rmSync(path.join(DATA_DIR, 'uploads', d), { recursive: true, force: true }); } } catch (e) { /* tenta de novo depois */ }
+}, 3600e3).unref();
 // passo a passo da importação: eventos depois de "desde" (id); detalhe técnico só para o administrador
 rota('GET', '/api/importacoes/:id/eventos', (req, res, { u, p, url }) => {
   if (!u) return erro(res, 401, 'Entre primeiro.');
@@ -839,6 +911,21 @@ rota('POST', '/api/importacoes/:id/reler', (req, res, { u, p, ip }) => {
     enfileirar(x.id);
   }
   auditar(u.id, 'importacao_relida', todas.map(x => x.id).join(','), ip);
+  json(res, 202, { id: imp.id, status: 'na_fila' });
+});
+// continuar uma leitura que parou (erro no meio ou pausa): retoma do ponto salvo, sem reler o que já entrou
+rota('POST', '/api/importacoes/:id/continuar', (req, res, { u, p, ip }) => {
+  if (!u) return erro(res, 401, 'Entre primeiro.');
+  const imp = db.prepare('SELECT * FROM importacoes WHERE id=?').get(+p.id);
+  if (!imp || (imp.dono_id !== u.id && !exige(u, 'admin'))) return erro(res, 404, 'Importação não encontrada.');
+  if (!['erro', 'pausada'].includes(imp.status)) return erro(res, 409, imp.status === 'concluida' ? 'Esta leitura já terminou.' : 'A leitura ainda está em andamento.');
+  if (!fs.existsSync(arquivoDe(imp))) return erro(res, 410, 'O arquivo original não está mais no servidor: anexe o PDF de novo.');
+  if (!motoresOMR().length) return semLeitura(res, u, 'POST /api/importacoes/continuar');
+  if (!temCredito(u)) return erro(res, 402, SEM_CREDITO);
+  db.prepare("UPDATE importacoes SET status='na_fila', erro=NULL, retomar_em=NULL, concluido_em=NULL WHERE id=?").run(imp.id);
+  evento(imp.id, { etapa: 'fila', texto: imp.parcial ? 'Continuar: a leitura retoma de onde parou; o que já foi lido não é lido de novo.' : 'Continuar: a leitura recomeça (não havia ponto salvo).' });
+  auditar(u.id, 'importacao_continuada', String(imp.id), ip);
+  enfileirar(imp.id);
   json(res, 202, { id: imp.id, status: 'na_fila' });
 });
 rota('DELETE', '/api/importacoes/:id/partituras', (req, res, { u, p, ip }) => {

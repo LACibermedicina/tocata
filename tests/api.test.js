@@ -20,7 +20,7 @@ const t = async (nome, fn) => { await fn(); n++; console.log('ok', n, nome); };
 const mock = { chamadas: [] };
 const COLETANEA = '@title Valsa da Lua\n@composer Anônimo\n@pages 1\n@tempo 90\n@time 3/4\n@key 0\n@part Melodia\nE4 F4 G4 | C5:h. | B4 A4 G4 | C5:h.\n@title Marcha Soldado\n@pages 2\n@tempo 110\n@time 2/4\n@key 0\n@part Melodia\nC5 C5 | G4:h | E5 E5 | C5:h';
 const http = require('node:http');
-let cotaUsada = false;
+let cotaUsada = false, falhaUmaVez = false;
 const mockSrv = http.createServer((rq, rs) => {
   let b = ''; rq.on('data', c => { b += c; }); rq.on('end', () => {
     const j = JSON.parse(b); mock.chamadas.push(j);
@@ -28,7 +28,8 @@ const mockSrv = http.createServer((rq, rs) => {
     let text = COLETANEA, stop = 'end_turn';
     // limite de uso: a 1ª leitura de "COTA" responde 429 (Retry-After 2 s); a importação pausa e continua sozinha
     if (doc.includes('COTA') && !cotaUsada) { cotaUsada = true; rs.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' }); return rs.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'Number of requests has exceeded your rate limit' } })); }
-    if (doc.includes('FALHA')) { rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada do provedor anthropic' } })); }
+    if (doc.includes('FALHA1') && !falhaUmaVez) { falhaUmaVez = true; rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada uma vez' } })); }
+    if (doc.includes('FALHA') && !doc.includes('FALHA1')) { rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada do provedor anthropic' } })); }
     if (doc.includes('MELODIA')) text = '@title Ave Maria\n@tempo 80\n@time 4/4\n@key 0\n@part Melodia\nC4 D4 E4 F4 | G4:w';
     if (doc.includes('HARMONIA')) text = '@title Ave Maria (harmonia)\n@time 4/4\n@part Piano\n@clef F\nC3:w | G2:w';
     if (doc.includes('LONGO')) {
@@ -334,6 +335,38 @@ async function esperarImportacao(j, id) {
     assert.ok(ev.some(e => e.etapa === 'inicio' && /retomada/.test(e.texto)));
     const fimEv = ev.at(-1); assert.equal(fimEv.etapa, 'fim'); assert.equal(fimEv.nivel, 'ok'); assert.match(fimEv.texto, /Leitura concluída/); assert.ok(fimEv.detalhe);
     assert.ok((await req(prof, 'GET', '/api/eu/notificacoes')).b.notificacoes.some(n => n.tipo === 'importacao' && /concluída/.test(n.texto)));
+  });
+  await t('arquivo grande: envio em pedaços (reenvio de pedaço sem duplicar) vira uma importação', async () => {
+    if (!comIA) return;
+    const corpo = Buffer.from('%PDF-1.4 coletanea grande');
+    assert.equal((await req(prof, 'POST', '/api/envios', { nome: 'g.pdf', tipo: 'application/pdf', tamanho: 400 * 1024 * 1024 })).s, 413);
+    const c = await req(prof, 'POST', '/api/envios', { nome: 'grande.pdf', tipo: 'application/pdf', tamanho: corpo.length });
+    assert.equal(c.s, 201); assert.ok(c.b.token && c.b.pedaco > 0);
+    const put = (n, buf, quem = prof) => req(quem, 'PUT', `/api/envios/${c.b.token}/${n}`, buf, { 'content-type': 'application/octet-stream' });
+    assert.equal((await put(1, corpo.subarray(10))).s, 409); // fora de ordem
+    assert.equal((await put(0, corpo.subarray(0, 10), ana)).s, 404); // de outra pessoa
+    assert.equal((await req(prof, 'POST', `/api/envios/${c.b.token}/fim`)).s, 409); // incompleto
+    assert.equal((await put(0, corpo.subarray(0, 10))).b.recebido, 10);
+    assert.equal((await put(0, corpo.subarray(0, 10))).b.recebido, 10); // reenvio do mesmo pedaço: não duplica
+    assert.equal((await put(1, corpo.subarray(10))).b.recebido, corpo.length);
+    const f = await req(prof, 'POST', `/api/envios/${c.b.token}/fim`);
+    assert.equal(f.s, 202); assert.equal(f.b.arquivo, 'grande.pdf');
+    const fim = await esperarImportacao(prof, f.b.id);
+    assert.equal(fim.status, 'concluida', fim.erro); assert.equal(fim.tamanho, corpo.length);
+    assert.equal((await req(prof, 'POST', `/api/envios/${c.b.token}/fim`)).s, 404); // já usado
+  });
+  await t('leitura que parou com erro: "Continuar" retoma, e só leituras paradas podem continuar', async () => {
+    if (!comIA) return;
+    const imp = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 FALHA1 coletanea'), { 'content-type': 'application/pdf', 'x-arquivo': 'meio.pdf' });
+    const e1 = await esperarImportacao(prof, imp.b.id);
+    assert.equal(e1.status, 'erro');
+    assert.equal((await req(ana, 'POST', `/api/importacoes/${imp.b.id}/continuar`)).s, 404);
+    assert.equal((await req(prof, 'POST', `/api/importacoes/${imp.b.id}/continuar`)).s, 202);
+    const e2 = await esperarImportacao(prof, imp.b.id);
+    assert.equal(e2.status, 'concluida', e2.erro); assert.ok(e2.musicas >= 1);
+    assert.equal((await req(prof, 'POST', `/api/importacoes/${imp.b.id}/continuar`)).s, 409); // já terminou
+    const ev = (await req(prof, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).b.eventos;
+    assert.ok(ev.some(x => /^Continuar/.test(x.texto)));
   });
   await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {
     const cria = async (titulo, j = prof) => (await req(j, 'POST', '/api/partituras', { titulo, texto: '@part M\nC4 D4 E4 F4' })).b.id;

@@ -262,8 +262,10 @@ const PDF = Buffer.from('%PDF-1.4 partitura'), PNG = Buffer.from('png-falso');
         const pdf = pdfTexto([['Indice', 'Ave Maria 1', 'Castelo Forte 3'],
           canto('Ave Maria', ['A - ve Ma - ri - a cheia de graca', 'ben - di - ta sois vos entre as mulheres']), piano('Ave Maria'), semTitulo(),
           canto('Castelo Forte', ['Cas - te - lo for - te e nos - so Deus']), piano('Castelo Forte')]);
-        grupos.length = 0; reqs.length = 0; const evs = [];
-        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4, aoEvento: e => evs.push(e) });
+        grupos.length = 0; reqs.length = 0; const evs = [], aos = [];
+        const r = await lerEmLotes(pdf, 'application/pdf', { validar, porLote: 4, aoEvento: e => evs.push(e), aoMusicas: (tx, o) => aos.push([splitPieces(tx).map(p => p.title), o.completa]) });
+        // cada música lida vai para a biblioteca na hora (o texto acumulado, completo)
+        assert.deepEqual(aos, [[['Ave Maria'], true], [['Ave Maria', 'Castelo Forte'], true]]);
         // passo a passo: arquivo, estrutura (com detalhe por música), cada música lida com o texto para o resumo
         assert.deepEqual(evs.map(e => e.etapa).filter((x, i, a) => a.indexOf(x) === i), ['arquivo', 'estrutura', 'musica']);
         assert.match(evs.find(e => e.etapa === 'estrutura' && e.nivel === 'ok').texto, /2 músicas encontradas.*1 página sem partitura/);

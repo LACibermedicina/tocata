@@ -1,4 +1,4 @@
-# Tocata — partitura em PDF vira playlist e estação de prática · v0.13.1-alpha
+# Tocata — partitura em PDF vira playlist e estação de prática · v0.14.0-alpha
 
 **PROJETO_NOME:** Tocata · **SUBDOMINIO:** tocata.m3d.pro · **Homologação:** tocata.m3d.pro/teste/ · **VPS:** 159.223.22.82 · **Repo:** LACibermedicina/tocata
 

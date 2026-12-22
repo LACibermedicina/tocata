@@ -135,7 +135,24 @@ export class ServerLibrary {
   async deletePlaylist(id) { await api('DELETE', `api/playlists/${id}`); }
   // importações (leitura por IA no servidor, em segundo plano)
   // projeto: { projeto, total, ordem } — arquivos que formam as mesmas músicas (melodia, harmonia…)
-  async startImport(file, proj) { return api('POST', 'api/importacoes', file, { 'Content-Type': file.type || 'application/pdf', 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf'), ...(proj ? { 'X-Projeto': proj.projeto, 'X-Projeto-Total': String(proj.total), 'X-Projeto-Ordem': String(proj.ordem) } : {}) }); }
+  // arquivo grande (mais de 8 MB): vai em pedaços; um pedaço que falha é reenviado sozinho (até 6 vezes), sem perder
+  // o que já subiu. aoEnviar({ enviado, total }) acompanha o envio.
+  async startImport(file, proj, aoEnviar) {
+    const cab = proj ? { 'X-Projeto': proj.projeto, 'X-Projeto-Total': String(proj.total), 'X-Projeto-Ordem': String(proj.ordem) } : {};
+    const tipo = file.type || 'application/pdf';
+    if (file.size <= 8 * 1024 * 1024) return api('POST', 'api/importacoes', file, { 'Content-Type': tipo, 'X-Arquivo': encodeURIComponent(file.name || 'partitura.pdf'), ...cab });
+    const { token, pedaco } = await api('POST', 'api/envios', { nome: file.name || 'partitura.pdf', tipo, tamanho: file.size });
+    const partes = Math.ceil(file.size / pedaco);
+    for (let n = 0; n < partes; n++) {
+      for (let tent = 0; ; tent++) {
+        try { await api('PUT', `api/envios/${token}/${n}`, file.slice(n * pedaco, Math.min(file.size, (n + 1) * pedaco)), { 'Content-Type': 'application/octet-stream' }); break; }
+        catch (e) { if (tent >= 5 || (e.status && !e.passageiro && e.status !== 409)) throw e; await new Promise(ok => setTimeout(ok, 1500 * (tent + 1))); }
+      }
+      aoEnviar?.({ enviado: Math.min(file.size, (n + 1) * pedaco), total: file.size });
+    }
+    return api('POST', `api/envios/${token}/fim`, null, cab);
+  }
+  async continueImport(id) { return api('POST', `api/importacoes/${id}/continuar`); }
   async importStatus(id) { return api('GET', `api/importacoes/${id}`); }
   // passo a passo da leitura (eventos depois do id "desde") e as últimas importações
   async importEvents(id, desde = 0) { return api('GET', `api/importacoes/${id}/eventos?desde=${desde}`); }

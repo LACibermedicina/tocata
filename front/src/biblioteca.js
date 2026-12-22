@@ -245,7 +245,7 @@ export function createLibraryUI(app) {
       const evs = j.eventos || [];
       const etapas = evs.length ? `<button class="ghost sm" data-job="${j.key}" data-a="steps" aria-expanded="${!!j.aberto}">${esc(j.aberto ? t('hideSteps') : t('steps', { n: evs.length }))}</button>` : '';
       const fim = j.state !== 'run';
-      const acts = `${etapas}${j.state === 'err' && j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${j.state === 'err' && (j.file || j.files) ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}${fim ? `<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t(j.state === 'err' ? 'dismiss' : 'close'))}</button>` : ''}`;
+      const acts = `${etapas}${j.state === 'err' && j.manual ? `<button class="ghost sm" data-job="${j.key}" data-a="manual">${esc(t('manual'))}</button>` : ''}${(j.state === 'err' || j.state === 'pausa') && j.podeContinuar && j.serverId ? `<button class="primary sm" data-job="${j.key}" data-a="continue">${esc(t('continueImport'))}</button>` : ''}${j.state === 'err' && (j.file || j.files) && !j.podeContinuar ? `<button class="ghost sm" data-job="${j.key}" data-a="retry">${esc(t('retry'))}</button>` : ''}${fim ? `<button class="ghost sm" data-job="${j.key}" data-a="dismiss">${esc(t(j.state === 'err' ? 'dismiss' : 'close'))}</button>` : ''}`;
       return `<li class="job ${j.state}" data-k="${j.key}">${icon}<div><b>${esc(t('transcribing', { f: j.name }))}</b><small aria-live="polite">${esc(j.msg || '')}</small>${bar}</div><div class="j-acts">${acts}</div>${j.aberto && evs.length ? passosHTML(evs, j.evAbertos || (j.evAbertos = new Set()), 'ev') : ''}</li>`;
     }).join('');
     for (const o of lista.querySelectorAll('.steps')) {
@@ -270,12 +270,22 @@ export function createLibraryUI(app) {
     const desenhar = () => {
       m.box.querySelector('#imp-h').innerHTML = imps.length ? imps.map(x => `<article><header><b title="${esc(x.arquivo)}">${esc(x.arquivo)}</b><span class="imp-st ${esc(x.status)}">${esc(t('st_' + x.status))}</span><small class="muted">${esc(new Date(x.criado_em).toLocaleString())}</small></header>
         <small>${esc(t('songsN', { n: x.musicas || 0 }))}${x.aviso ? ' · ' + esc(x.aviso) : ''}${x.erro ? ' · ' + esc(x.erro) : ''}</small>
-        <div><button class="ghost sm" data-imp="${x.id}" aria-expanded="${mostrar.has(x.id)}">${esc(mostrar.has(x.id) ? t('hideSteps') : t('steps', { n: evs.get(x.id)?.length ?? '…' }))}</button></div>
+        <div>${['erro', 'pausada'].includes(x.status) ? `<button class="primary sm" data-cont="${x.id}">${esc(t('continueImport'))}</button> ` : ''}<button class="ghost sm" data-imp="${x.id}" aria-expanded="${mostrar.has(x.id)}">${esc(mostrar.has(x.id) ? t('hideSteps') : t('steps', { n: evs.get(x.id)?.length ?? '…' }))}</button></div>
         ${mostrar.has(x.id) && evs.get(x.id) ? passosHTML(evs.get(x.id), abertos, 'hev') : ''}</article>`).join('') : `<p class="muted">${esc(t('importsNone'))}</p>`;
     };
     desenhar();
     m.box.addEventListener('click', async e => {
       if (e.target.closest('[data-x]')) return m.close();
+      const c = e.target.closest('[data-cont]');
+      if (c) {
+        const id = +c.dataset.cont, x = imps.find(y => y.id === id);
+        try {
+          await L.lib.continueImport(id); m.close();
+          const key = 'c' + id + Date.now().toString(36), job = { key, name: x?.arquivo || '', state: 'run', msg: t('queued', { n: 1 }), prog: null, serverId: id, desde: 0, eventos: [], aberto: true };
+          L.jobs.set(key, job); renderJobs(); pollServer(job, Date.now());
+        } catch (er) { toast(er.message); }
+        return;
+      }
       const b = e.target.closest('[data-imp]'), d = e.target.closest('[data-hev]');
       if (b) {
         const id = +b.dataset.imp;
@@ -431,7 +441,7 @@ export function createLibraryUI(app) {
     const tok = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join('');
     try {
       let primeiro = null;
-      for (const [i, f] of files.entries()) { const r = await L.lib.startImport(f, { projeto: tok, total: files.length, ordem: i }); primeiro ??= r.id; }
+      for (const [i, f] of files.entries()) { const r = await L.lib.startImport(f, { projeto: tok, total: files.length, ordem: i }, ({ enviado, total }) => { job.msg = t('uploading', { a: (enviado / 1048576).toFixed(1), b: (total / 1048576).toFixed(1) }) + ` (${i + 1}/${files.length})`; job.prog = enviado / total; renderJobs(); }); primeiro ??= r.id; }
       job.serverId = primeiro;
       return pollServer(job, Date.now());
     } catch (e) { job.state = 'err'; job.msg = t('importFailed', { e: e.message || String(e) }); renderJobs(); }
@@ -452,7 +462,8 @@ export function createLibraryUI(app) {
       const prov = await provider();
       if (prov?.kind === 'server') {
         set(t('queued', { n: 1 }), null);
-        const r = await L.lib.startImport(file);
+        const mb = x => (x / 1048576).toFixed(1).replace('.', ',');
+        const r = await L.lib.startImport(file, null, ({ enviado, total }) => set(t('uploading', { a: mb(enviado), b: mb(total) }), enviado / total));
         job.serverId = r.id;
         return pollServer(job, Date.now());
       }
@@ -488,11 +499,19 @@ export function createLibraryUI(app) {
         job.state = 'err'; job.msg = t('importFailed', { e: e.message }); renderJobs(); return;
       }
       // pausada pelo limite de uso da IA: as músicas já lidas entram agora; o resto chega sozinho depois
+      if (st.status === 'pausada') job.podeContinuar = true;
       if (st.status === 'concluida' || st.status === 'pausada') {
         await refresh();
         return done(job, st.partituras.map(p => L.songs.get(String(p.id))).filter(Boolean), st.aviso, st.status);
       }
-      if (st.status === 'erro') { app.avisos?.(); job.state = 'err'; job.file = job.file || null; job.msg = t('importFailed', { e: st.erro || '?' }); job.aberto = true; renderJobs(); return; }
+      // músicas chegando aos poucos: a lista se atualiza enquanto o resto é lido
+      if (st.status === 'lendo' && (st.musicas || 0) > (job.vistas || 0)) { job.vistas = st.musicas; await refresh(); }
+      if (st.status === 'erro') {
+        app.avisos?.(); job.state = 'err'; job.file = job.file || null; job.podeContinuar = true;
+        if (st.musicas) await refresh();
+        job.msg = t('importFailed', { e: st.erro || '?' }) + (st.musicas ? ' · ' + t('importKept', { n: st.musicas }) : '');
+        job.aberto = true; renderJobs(); return;
+      }
       const pg = /^(\d+)\/(\d+)$/.exec(st.progresso || '');
       if (st.projeto) { job.msg = t('projectWaiting', { a: pg?.[1] ?? 0, b: pg?.[2] ?? st.projeto.partes.length }) + ` · ${fmt((Date.now() - t0) / 1000)}`; job.prog = pg && +pg[2] ? Math.max(0.05, +pg[1] / +pg[2]) : null; renderJobs(); await sleep(2500); continue; }
       // a última etapa da leitura diz o que está sendo feito agora
@@ -991,6 +1010,10 @@ export function createLibraryUI(app) {
       const b = e.target.closest('[data-job]'); if (!b) return;
       const job = L.jobs.get(b.dataset.job); if (!job) return;
       if (b.dataset.a === 'dismiss') { L.jobs.delete(job.key); renderJobs(); }
+      if (b.dataset.a === 'continue') {
+        L.lib.continueImport(job.serverId).then(() => { job.state = 'run'; job.podeContinuar = false; job.msg = t('queued', { n: 1 }); renderJobs(); pollServer(job, Date.now()); }, e => toast(e.message));
+        return;
+      }
       if (b.dataset.a === 'steps') { job.aberto = !job.aberto; renderJobs(); $(`#jobs [data-job="${job.key}"][data-a="steps"]`)?.focus(); }
       if (b.dataset.a === 'retry') { L.jobs.delete(job.key); renderJobs(); if (job.files) importProject(job.files); else importFile(job.file); }
       if (b.dataset.a === 'manual') openManual(job);

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.14.0-alpha — 2026-12-22
+- **Importação dividida em canções:** cada música entra na biblioteca assim que é lida (no modo por música, uma a uma; no modo por lotes, a cada lote, guardando a última até saber se continua no próximo). A lista se atualiza enquanto o resto do arquivo é lido. Um erro no meio, uma pausa ou um reinício do servidor não levam o que já foi lido: o ponto de parada fica salvo.
+- **Continuar:** uma leitura que parou com erro (ou pausada) tem o botão "Continuar" — na fila e no histórico de importações —, que retoma do ponto salvo sem ler de novo o que já entrou. "Ler de novo o arquivo" continua recomeçando do zero.
+- **Arquivos grandes:** acima de 8 MB, o arquivo sobe em pedaços (até 300 MB, `UPLOAD_MAX_MB`), com o andamento do envio na fila; um pedaço que falha é reenviado sozinho, sem recomeçar o envio. O limite anterior era 20 MB por arquivo.
+- Simulação com o hinário de 10 MB e 394 páginas enviado em pedaços e o servidor derrubado no meio da leitura: 15 músicas já estavam na biblioteca; depois do reinício a leitura continuou e terminou com 196 músicas, sem repetir nenhuma.
+- Testes: 18 de leitura por IA, 55 de API.
+
 ## v0.13.1-alpha — 2026-12-18
 - **Chaves reserva do Gemini:** além de `GEMINI_API_KEY`, o servidor aceita `GEMINI_API_KEY_2` … `GEMINI_API_KEY_9` e `GEMINI_API_KEYS` (várias, separadas por vírgula). Cada chave (projeto do Google) tem a sua cota: quando uma esgota ou é recusada, ela descansa até liberar e a leitura segue na próxima, sem pausa. Só quando todas estão sem cota a leitura espera ou pausa (até a primeira liberar). Depois do Gemini, os outros provedores de `AI_ORDER` continuam como reserva.
 - Testes: 18 de leitura por IA.
