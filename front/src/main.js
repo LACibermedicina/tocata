@@ -47,9 +47,25 @@ function audio() {
 // Safari (Mac e iOS) só libera o som se o áudio for ligado DENTRO de um gesto. Tocar uma música da biblioteca busca o
 // texto no servidor antes de começar, e essa espera faz o Safari achar que o clique já passou: som mudo.
 // Por isso o áudio é ligado no primeiro toque/tecla em qualquer lugar da página (e de novo se o sistema o suspender).
+// iOS sem audioSession (antes do 17): com a chave do silencioso ligada, o Web Audio fica mudo. Um <audio> de silêncio
+// tocando em loop põe a página na categoria "reprodução" e o som sai mesmo assim.
+let silencioIOS = null;
+function wavSilencio() {
+  const n = 4410, b = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((ch, i) => b.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, 44100, true); b.setUint32(28, 88200, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }));
+}
+const ehIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function liberarAudio() {
   try {
     if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; // iOS: toca mesmo no modo silencioso
+    else if (!navigator.audioSession && ehIOS && !silencioIOS) {
+      silencioIOS = document.createElement('audio');
+      silencioIOS.setAttribute('playsinline', ''); silencioIOS.setAttribute('x-webkit-airplay', 'deny');
+      silencioIOS.loop = true; silencioIOS.preload = 'auto'; silencioIOS.src = wavSilencio();
+      silencioIOS.play().catch(() => { silencioIOS = null; });
+    }
   } catch (e) { /* navegador sem audioSession */ }
   const c = audio();
   if (!c.__liberado) {
@@ -58,9 +74,13 @@ function liberarAudio() {
     c.__liberado = true;
   }
 }
-const GESTOS = ['pointerdown', 'keydown', 'touchend'];
+const GESTOS = ['pointerdown', 'keydown', 'touchend', 'click'];
 const aoGesto = () => { if (!actx || actx.state !== 'running' || !actx.__liberado) liberarAudio(); };
 GESTOS.forEach(ev => document.addEventListener(ev, aoGesto, { capture: true, passive: true }));
+// voltar para a aba (ou desbloquear o celular): o sistema pode ter suspendido o áudio; religa no próximo toque e já tenta agora
+const religar = () => { if (document.visibilityState === 'visible' && actx && actx.state !== 'running') { actx.__liberado = false; actx.resume().catch(() => {}); } };
+document.addEventListener('visibilitychange', religar);
+window.addEventListener('pageshow', religar);
 // som bloqueado na hora de tocar: avisa e tenta de novo no próximo toque
 function somBloqueado() { if (actx && actx.state !== 'running') { setCoach(t('audioBlocked'), 'bad'); return true; } return false; }
 
@@ -704,7 +724,7 @@ function setView(v) {
 // ---------- seções ----------
 function go(name, { focus = true } = {}) {
   if (!document.getElementById('sec-' + name)) name = 'biblioteca';
-  section = name;
+  section = name; document.body.dataset.sec = name; // o celular esconde o player na prática (lá os controles são outros)
   $$('.sec').forEach(x => { x.hidden = x.id !== 'sec-' + name; });
   $$('#nav [data-sec]').forEach(b => b.setAttribute('aria-current', b.dataset.sec === name ? 'page' : 'false'));
   if (name === 'progresso') renderReport();

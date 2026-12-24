@@ -8,7 +8,11 @@ export class Synth {
     this.out.gain.value = 0.8;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14; comp.ratio.value = 4;
-    this.out.connect(comp).connect(ctx.destination);
+    // limitador no fim: acordes do piano somados não passam do teto (alto-falante de celular distorce perto de 1,0)
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -4; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+    const teto = ctx.createGain(); teto.gain.value = 0.85;
+    this.out.connect(comp).connect(lim).connect(teto).connect(ctx.destination);
     this.waves = {};
     this.ks = new Map();
     this.noise = this._noise();

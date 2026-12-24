@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.14.1-alpha — 2026-12-24
+- **Celular:** as seções (Biblioteca, Praticar, Progresso, Conta, Ajuda) ficam numa barra de abas embaixo, com ícone e nome, ao alcance do polegar; o cabeçalho fica só com o logo, o idioma, os créditos, o sino e Sair. O player fica logo acima das abas e ganhou o botão "Praticar" também no celular. A biblioteca perdeu a capa grande e os botões ficam numa linha; os itens da fila de importação empilham os botões embaixo; notificações e painéis de ajustes abrem na largura da tela. Respeita a área segura do iPhone (entalhe e barra de gestos).
+- **Prática no celular:** o player da biblioteca sai da tela de prática e a barra de controles fica presa embaixo, numa linha que rola para o lado, sem cobrir a partitura.
+- **Áudio:** limitador na saída (os acordes do piano passavam de 0,98 do teto e distorciam no alto-falante do celular; agora ficam por volta de 0,77). iPhone com iOS anterior ao 17: o som sai mesmo com a chave do silencioso ligada. Ao voltar para a aba ou desbloquear o celular, o áudio suspenso pelo sistema é religado.
+
 ## v0.14.0-alpha — 2026-12-22
 - **Importação dividida em canções:** cada música entra na biblioteca assim que é lida (no modo por música, uma a uma; no modo por lotes, a cada lote, guardando a última até saber se continua no próximo). A lista se atualiza enquanto o resto do arquivo é lido. Um erro no meio, uma pausa ou um reinício do servidor não levam o que já foi lido: o ponto de parada fica salvo.
 - **Continuar:** uma leitura que parou com erro (ou pausada) tem o botão "Continuar" — na fila e no histórico de importações —, que retoma do ponto salvo sem ler de novo o que já entrou. "Ler de novo o arquivo" continua recomeçando do zero.

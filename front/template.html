@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tocata</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -357,6 +357,49 @@ body.ready .loading{display:none}
   .stage-wrap{height:min(60vh,460px)}input[type=range]{width:110px}.hud b{font-size:18px}.rep-top,.res,.rv,.conta-grid{grid-template-columns:minmax(0,1fr)}.drop{flex-wrap:wrap}.wt .r{display:none}}
 @media(max-width:600px){.hist thead{display:none}.hist tr{display:grid;padding-block:8px}.hist td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.hist td::before{content:attr(data-l);color:var(--muted)}}
 @media(max-width:720px){.ctl-bar{gap:10px;padding:10px 8px;margin:12px 8px}.cb-g{flex-wrap:wrap;justify-content:center}.cb-g+.cb-g{border-left:0;padding-left:4px}.cb-speed input{width:90px}.top-r .hd-ic small{display:none}.top-r .hd-ic{padding:0 8px}}
+/* ---------- celular: navegação em abas embaixo, player acima delas, cabeçalho enxuto ---------- */
+@media(max-width:720px){
+  .top{padding:6px 10px;padding-top:calc(6px + env(safe-area-inset-top));gap:6px}
+  .brand{margin-right:auto}
+  .nav{position:fixed;left:0;right:0;bottom:0;z-index:11;margin:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;overflow:visible;
+    background:var(--sink);border-top:1px solid #2b2448;padding:4px 4px calc(4px + env(safe-area-inset-bottom));box-shadow:0 -6px 18px rgba(0,0,0,.25)}
+  .nav button{flex-direction:column;justify-content:center;gap:3px;min-height:54px;padding:4px 2px;border-radius:12px;font-size:11px;min-width:0}
+  .nav button span,.nav button[aria-current=page] span{display:block;font-size:11px;line-height:1.1;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nav button svg{width:22px;height:22px}
+  .nav button[aria-current=page]{box-shadow:inset 0 3px 0 var(--accent);background:#2a2250}
+  .top-r{gap:6px}.user-chip{gap:6px}.user-chip .ghost{min-height:40px;padding:0 10px;font-size:13px}
+  .hd-ic{min-height:40px;min-width:40px;padding:0 8px}
+  body{padding-bottom:calc(150px + env(safe-area-inset-bottom))}
+  .player{bottom:calc(62px + env(safe-area-inset-bottom));grid-template-columns:minmax(0,1fr) auto auto;gap:8px;padding:12px 10px 8px}
+  .pb-r{display:flex}.pb-r .pb-time,.pb-r .pb-mode{display:none}
+  #pb-practice{min-height:40px;padding:0 12px;font-size:14px}
+  .toast{bottom:calc(158px + env(safe-area-inset-bottom));max-width:92vw}
+  .pl-head{grid-template-columns:minmax(0,1fr);gap:8px;margin:12px 0 6px}.pl-cover{display:none}
+  .pl-info h2{font-size:26px}.pl-info p{margin-bottom:8px}
+  .pl-info .row{flex-wrap:nowrap;gap:8px}.play-lg{min-height:46px;padding:0 18px 0 12px}.ic-l{width:44px;height:44px;flex:none}
+  .job{grid-template-columns:auto minmax(0,1fr);gap:8px 10px;padding:10px 12px}.job b{white-space:normal}.job .j-acts{grid-column:1/-1;justify-content:flex-start}
+  .steps li{grid-template-columns:14px 56px minmax(0,1fr);gap:6px}
+  .notif-pan{position:fixed;left:8px;right:8px;top:calc(58px + env(safe-area-inset-top));width:auto}
+  .pop{position:fixed;left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom));transform:none;max-width:none;min-width:0}
+  .pop::after{display:none}
+  .trk-bar{overflow-x:auto;flex-wrap:nowrap;padding-bottom:4px}.trk-c{flex:none}
+  .modal{max-height:calc(100dvh - 24px);overflow:auto}
+}
+@media(max-width:720px){
+  /* na prática, o player da biblioteca sai e a barra de controles fica presa embaixo, ao alcance do polegar */
+  body[data-sec=praticar] .player{display:none}
+  body[data-sec=praticar]{padding-bottom:calc(66px + env(safe-area-inset-bottom))}
+  body[data-sec=praticar] .ctl-bar{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));z-index:7;margin:10px 6px;box-shadow:0 -8px 24px rgba(0,0,0,.35)}
+  body[data-sec=praticar] .pop{bottom:calc(140px + env(safe-area-inset-bottom))}
+  /* uma linha só, rolando para o lado: a partitura continua visível */
+  .ctl-bar{flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;gap:6px;padding:8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .ctl-bar::-webkit-scrollbar{display:none}
+  .cb-g{flex-wrap:nowrap;flex:none;gap:6px;padding:0}.cb-g+.cb-g{border-left:1px solid #30284f;padding-left:6px}
+  .ctl-bar .play{width:50px;height:50px;flex:none}.ctl-bar .ic,.tg{width:42px;height:42px;flex:none}
+  .icseg span{width:40px;height:40px}.cb-speed input{width:74px}.cb-speed b{min-width:2.6em;font-size:13px}
+  .stage-wrap{height:min(52vh,440px)}.three-wrap{min-height:220px}
+}
+@media(max-width:400px){#pb-prev{display:none}.pb-song .cover{width:40px;height:40px}#pb-practice{padding:0 10px}.brand svg{width:30px;height:30px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -545,7 +588,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.14.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.14.1-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>
