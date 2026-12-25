@@ -357,6 +357,12 @@ body.ready .loading{display:none}
   .stage-wrap{height:min(60vh,460px)}input[type=range]{width:110px}.hud b{font-size:18px}.rep-top,.res,.rv,.conta-grid{grid-template-columns:minmax(0,1fr)}.drop{flex-wrap:wrap}.wt .r{display:none}}
 @media(max-width:600px){.hist thead{display:none}.hist tr{display:grid;padding-block:8px}.hist td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.hist td::before{content:attr(data-l);color:var(--muted)}}
 @media(max-width:720px){.ctl-bar{gap:10px;padding:10px 8px;margin:12px 8px}.cb-g{flex-wrap:wrap;justify-content:center}.cb-g+.cb-g{border-left:0;padding-left:4px}.cb-speed input{width:90px}.top-r .hd-ic small{display:none}.top-r .hd-ic{padding:0 8px}}
+/* grupos que no celular viram painel: no computador ficam na própria barra */
+@media(min-width:721px){
+  .m-pop{display:contents}.m-pop>.m-tr{display:none}.m-cap{display:none}
+  .m-pop>.m-pop-c{display:flex!important;position:static;transform:none;min-width:0;max-width:none;padding:0;border:0;background:none;box-shadow:none;gap:8px;align-items:center;flex-wrap:nowrap}
+  .m-pop>.m-pop-c::after{display:none}
+}
 /* ---------- celular: navegação em abas embaixo, player acima delas, cabeçalho enxuto ---------- */
 @media(max-width:720px){
   .top{padding:6px 10px;padding-top:calc(6px + env(safe-area-inset-top));gap:6px}
@@ -391,12 +397,23 @@ body.ready .loading{display:none}
   body[data-sec=praticar]{padding-bottom:calc(66px + env(safe-area-inset-bottom))}
   body[data-sec=praticar] .ctl-bar{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));z-index:7;margin:10px 6px;box-shadow:0 -8px 24px rgba(0,0,0,.35)}
   body[data-sec=praticar] .pop{bottom:calc(140px + env(safe-area-inset-bottom))}
-  /* uma linha só, rolando para o lado: a partitura continua visível */
-  .ctl-bar{flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;gap:6px;padding:8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-  .ctl-bar::-webkit-scrollbar{display:none}
-  .cb-g{flex-wrap:nowrap;flex:none;gap:6px;padding:0}.cb-g+.cb-g{border-left:1px solid #30284f;padding-left:6px}
-  .ctl-bar .play{width:50px;height:50px;flex:none}.ctl-bar .ic,.tg{width:42px;height:42px;flex:none}
-  .icseg span{width:40px;height:40px}.cb-speed input{width:74px}.cb-speed b{min-width:2.6em;font-size:13px}
+  /* barra da prática: tudo numa linha, sem rolar; andamento, visual e som abrem em painel */
+  .ctl-bar{flex-wrap:nowrap;justify-content:space-between;gap:4px;padding:6px 8px;overflow:visible}
+  .cb-g{flex-wrap:nowrap;flex:none;gap:4px;padding:0}.cb-g+.cb-g{border-left:0;padding-left:0}
+  .ctl-bar .play{width:48px;height:48px;flex:none}.ctl-bar .ic,.tg{width:40px;height:40px;flex:none;border-radius:11px}
+  .m-pop-c{display:grid;gap:10px;justify-items:start}.m-pop-c .tg{width:auto;height:44px;padding:0 12px;display:flex;gap:8px}.m-pop-c .tg .sr-only{position:static!important;width:auto;height:auto;clip:auto;margin:0;overflow:visible;white-space:nowrap;font-size:14px;font-weight:600}.m-pop-c .tg{min-width:200px;justify-content:flex-start}
+  .m-cap{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--sink-muted)}
+  .m-pop-c .cb-speed input{width:min(60vw,240px)}.m-pop-c .icseg span{width:auto!important;height:44px;display:flex!important;gap:6px;padding:0 12px!important;align-items:center}.m-pop-c .icseg .sr-only{position:static!important;width:auto;height:auto;clip:auto;margin:0;overflow:visible;font-style:normal;font-size:13px;font-weight:600}.m-pop-c .icseg{flex-wrap:wrap}
+  .hud span{margin-right:4px}
+  .ctl-bar .badge{font-size:9px;padding:2px 4px;bottom:-5px;right:-5px}
+  /* placar numa faixa acima do palco, sem cobrir as notas nem a partitura */
+  .stage-wrap{padding-top:40px}.hud{top:0;left:0;right:0;height:40px;align-items:center;gap:12px;padding:0 10px;background:#120e24;border-bottom:1px solid #30284f}
+  .hud div{flex-direction:row;align-items:baseline;gap:4px;font-size:11px}.hud b{font-size:15px}.hud .stars i{width:14px;height:14px}
+  #stage{top:40px;height:auto;bottom:0}
+  #overlay{inset:48px 0 auto 0}#overlay p{font-size:14px;padding:8px 12px}
+  .win>.wt{display:none}
+  .prac-head{padding:10px 12px 0;gap:8px}.ph-song .cover,#ph-cover{display:none}.ph-song small{display:none}.ph-song h1{font-size:20px}
+  .ph-song p{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:88vw}.ph-sel{width:100%;display:grid;gap:8px}.ph-sel .sel{display:flex;gap:8px;align-items:center}.ph-sel .sel select{flex:1;min-width:0}.ph-sel .sel[hidden]{display:none}
   .stage-wrap{height:min(52vh,440px)}.three-wrap{min-height:220px}
 }
 @media(max-width:400px){#pb-prev{display:none}.pb-song .cover{width:40px;height:40px}#pb-practice{padding:0 10px}.brand svg{width:30px;height:30px}}
@@ -507,19 +524,33 @@ body.ready .loading{display:none}
     </div>
   </div>
   <div class="ctl-bar" role="toolbar" aria-label="Controles da prática">
+    <!-- No computador, os grupos .m-pop aparecem direto na barra; no celular viram um botão que abre o painel -->
     <div class="cb-g">
       <button id="btn-play" class="play" aria-label="Tocar" data-explica="ex_play"></button>
       <button id="btn-restart" class="ic" data-i18n-title="restart" data-explica="ex_restart"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/></svg></button>
-      <label class="cb-speed" data-dica="tempo" data-explica="ex_speed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm4.2 4.4-5 4.2a1.6 1.6 0 1 0 2.2 2.2l4.2-5z" fill="currentColor"/></svg><span class="sr-only" data-i18n="tempo">Andamento</span><input type="range" id="speed" min="40" max="130" step="5" value="100"><b id="speed-v">100%</b></label>
-      <div class="seg icseg" role="radiogroup" aria-label="Modo"><label data-dica="realtime" data-explica="ex_real"><input type="radio" name="mode" value="real" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm-1 3v6l5 3 1-1.6-4-2.4V7z" fill="currentColor"/></svg><i class="sr-only" data-i18n="realtime">Tempo real</i></span></label><label data-dica="waitMode" data-explica="ex_wait"><input type="radio" name="mode" value="wait"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 2h12v2l-4.5 8L18 20v2H6v-2l4.5-8L6 4zm3 2 3 5.4L15 4z" fill="currentColor"/></svg><i class="sr-only" data-i18n="waitMode">Espera</i></span></label></div>
+      <div class="pop-w m-pop"><button class="ic m-tr" aria-expanded="false" aria-controls="pop-vel" data-i18n-title="tempo" data-explica="ex_speed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm4.2 4.4-5 4.2a1.6 1.6 0 1 0 2.2 2.2l4.2-5z" fill="currentColor"/></svg><em class="badge" id="vel-badge">100%</em></button>
+        <div class="pop m-pop-c" id="pop-vel" role="group" aria-label="Andamento e modo" hidden>
+          <span class="m-cap" data-i18n="tempo">Andamento</span>
+          <label class="cb-speed" data-dica="tempo" data-explica="ex_speed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm4.2 4.4-5 4.2a1.6 1.6 0 1 0 2.2 2.2l4.2-5z" fill="currentColor"/></svg><span class="sr-only" data-i18n="tempo">Andamento</span><input type="range" id="speed" min="40" max="130" step="5" value="100"><b id="speed-v">100%</b></label>
+          <span class="m-cap" data-i18n="mode">Modo</span>
+          <div class="seg icseg" role="radiogroup" aria-label="Modo"><label data-dica="realtime" data-explica="ex_real"><input type="radio" name="mode" value="real" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm-1 3v6l5 3 1-1.6-4-2.4V7z" fill="currentColor"/></svg><i class="sr-only" data-i18n="realtime">Tempo real</i></span></label><label data-dica="waitMode" data-explica="ex_wait"><input type="radio" name="mode" value="wait"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 2h12v2l-4.5 8L18 20v2H6v-2l4.5-8L6 4zm3 2 3 5.4L15 4z" fill="currentColor"/></svg><i class="sr-only" data-i18n="waitMode">Espera</i></span></label></div>
+        </div></div>
     </div>
     <div class="cb-g">
-      <div class="seg icseg" role="radiogroup" aria-label="Visual"><label data-dica="fall" data-explica="ex_fall"><input type="radio" name="view" value="fall" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 3h3v8H5zm5 4h3v8h-3zm5-2h3v6h-3zM3 19h18v2H3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="fall">Fall notes</i></span></label><label data-dica="highway" data-explica="ex_highway"><input type="radio" name="view" value="highway"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 3h2v18H4zm5 0h1.5v18H9zm4.5 0H15v18h-1.5zM18 3h2v18h-2z" fill="currentColor"/></svg><i class="sr-only" data-i18n="highway">Pista por corda</i></span></label><label data-dica="staff" data-explica="ex_staff"><input type="radio" name="view" value="staff"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 6h20v1H2zm0 4h20v1H2zm0 4h20v1H2zm0 4h20v1H2zM14 3v10.3A2.5 2.5 0 1 0 15.5 16V6H19V3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="staff">Partitura</i></span></label></div>
+      <div class="pop-w m-pop"><button class="ic m-tr" aria-expanded="false" aria-controls="pop-vista" data-i18n-title="view" data-explica="ex_view"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5C6.5 5 2.7 9.3 1.5 12c1.2 2.7 5 7 10.5 7s9.3-4.3 10.5-7C21.3 9.3 17.5 5 12 5zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-2.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" fill="currentColor"/></svg></button>
+        <div class="pop m-pop-c" id="pop-vista" role="group" aria-label="Visual" hidden>
+          <span class="m-cap" data-i18n="view">Visual</span>
+          <div class="seg icseg" role="radiogroup" aria-label="Visual"><label data-dica="fall" data-explica="ex_fall"><input type="radio" name="view" value="fall" checked><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 3h3v8H5zm5 4h3v8h-3zm5-2h3v6h-3zM3 19h18v2H3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="fall">Fall notes</i></span></label><label data-dica="highway" data-explica="ex_highway"><input type="radio" name="view" value="highway"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 3h2v18H4zm5 0h1.5v18H9zm4.5 0H15v18h-1.5zM18 3h2v18h-2z" fill="currentColor"/></svg><i class="sr-only" data-i18n="highway">Pista por corda</i></span></label><label data-dica="staff" data-explica="ex_staff"><input type="radio" name="view" value="staff"><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 6h20v1H2zm0 4h20v1H2zm0 4h20v1H2zm0 4h20v1H2zM14 3v10.3A2.5 2.5 0 1 0 15.5 16V6H19V3z" fill="currentColor"/></svg><i class="sr-only" data-i18n="staff">Partitura</i></span></label></div>
+        </div></div>
     </div>
     <div class="cb-g">
-      <label class="tg" data-dica="guide" data-explica="ex_guide"><input type="checkbox" id="guide" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9v7a2 2 0 0 0 2 2h3v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h3a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9z" fill="currentColor"/></svg><span class="sr-only" data-i18n="guide">Ouvir a melodia</span></label>
+      <div class="pop-w m-pop"><button class="ic m-tr" aria-expanded="false" aria-controls="pop-som" data-i18n-title="sound" data-explica="ex_sound"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" fill="currentColor"/></svg></button>
+        <div class="pop m-pop-c" id="pop-som" role="group" aria-label="Som" hidden>
+          <span class="m-cap" data-i18n="sound">Som</span>
+          <label class="tg" data-dica="guide" data-explica="ex_guide"><input type="checkbox" id="guide" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9v7a2 2 0 0 0 2 2h3v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h3a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9z" fill="currentColor"/></svg><span class="sr-only" data-i18n="guide">Ouvir a melodia</span></label>
       <label class="tg" data-dica="accomp" data-explica="ex_accomp"><input type="checkbox" id="accomp" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 4h18v16H3zm2 2v12h3.2v-5H7V6zm5.2 0v7H9.6v5h4.8v-5h-.6V6zm5.4 0v7h-1.2v5H19V6z" fill="currentColor"/></svg><span class="sr-only" data-i18n="accomp">Acompanhamento</span></label>
       <label class="tg" data-dica="metronome" data-explica="ex_metro"><input type="checkbox" id="metro" checked><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 2h4l5 20H5zm1.5 2L7.6 20h8.8l-.9-3.6-4.3-3.6 1-1.2 2.7 2.3L12.5 4z" fill="currentColor"/></svg><span class="sr-only" data-i18n="metronome">Metrônomo</span></label>
+        </div></div>
     </div>
     <div class="cb-g">
       <div class="pop-w"><button class="ic" aria-expanded="false" aria-controls="pop-loop" data-i18n-title="loop" data-explica="ex_loop"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z" fill="currentColor"/></svg><em class="badge" id="loop-badge"></em></button>
@@ -588,7 +619,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.14.1-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.14.2-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>

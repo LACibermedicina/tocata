@@ -4,6 +4,11 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  mode: ['Modo', 'Mode', 'Modo', 'Modalità', 'Mode'],
+  view: ['Visual', 'View', 'Vista', 'Vista', 'Vue'],
+  sound: ['Som', 'Sound', 'Sonido', 'Suono', 'Son'],
+  ex_view: ['Como as notas aparecem: caindo, pista por corda ou a partitura com o cursor.', 'How notes are shown: falling, one lane per string, or the score with a cursor.', 'Cómo se muestran las notas.', 'Come appaiono le note.', 'Affichage des notes.'],
+  ex_sound: ['O que se ouve: a sua track como guia, o acompanhamento das outras tracks e o metrônomo.', 'What you hear: your track as a guide, the other tracks and the metronome.', 'Qué se oye: guía, acompañamiento y metrónomo.', 'Cosa si sente: guida, accompagnamento e metronomo.', 'Ce que vous entendez : guide, accompagnement et métronome.'],
   uploading: ['Enviando o arquivo: {a} de {b} MB', 'Uploading: {a} of {b} MB', 'Enviando: {a} de {b} MB', 'Invio: {a} di {b} MB', 'Envoi : {a} sur {b} Mo'],
   continueImport: ['Continuar', 'Continue', 'Continuar', 'Continua', 'Continuer'],
   importKept: ['{n} música(s) lida(s) já estão na biblioteca', '{n} song(s) already in the library', '{n} canción(es) ya en la biblioteca', '{n} brano/i già nella libreria', '{n} morceau(x) déjà dans la bibliothèque'],

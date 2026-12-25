@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.14.2-alpha — 2026-12-25
+- **Prática no celular com todas as funções numa linha, sem rolar:** tocar, recomeçar, andamento (com o valor no botão), visual, som, trecho, entrada e ajustes cabem na barra presa embaixo, também no iPhone SE. Andamento + modo (tempo real/espera), visual (notas caindo, pista, partitura) e som (ouvir a melodia, acompanhamento, metrônomo) abrem em painéis na largura da tela, com nomes por extenso. No computador, a barra continua igual.
+- **Placar fora da partitura:** no celular, pontos, combo, precisão, compasso e estrelas ficam numa faixa acima do palco, sem cobrir as pautas e a letra; o aviso "Toque ▶ para começar" fica no alto, sem ser coberto pela barra.
+- Cabeçalho da prática mais curto no celular (sem capa; título e dados numa linha), e a barra de título da estação some para dar espaço ao palco.
+
 ## v0.14.1-alpha — 2026-12-24
 - **Celular:** as seções (Biblioteca, Praticar, Progresso, Conta, Ajuda) ficam numa barra de abas embaixo, com ícone e nome, ao alcance do polegar; o cabeçalho fica só com o logo, o idioma, os créditos, o sino e Sair. O player fica logo acima das abas e ganhou o botão "Praticar" também no celular. A biblioteca perdeu a capa grande e os botões ficam numa linha; os itens da fila de importação empilham os botões embaixo; notificações e painéis de ajustes abrem na largura da tela. Respeita a área segura do iPhone (entalhe e barra de gestos).
 - **Prática no celular:** o player da biblioteca sai da tela de prática e a barra de controles fica presa embaixo, numa linha que rola para o lado, sem cobrir a partitura.

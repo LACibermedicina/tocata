@@ -99,12 +99,14 @@ function loadSong(song, text) {
   // adaptação feita para um instrumento (@instrument): a prática já abre nele, sem mudar a preferência salva
   const instDaMusica = INSTRUMENTS[score.instrument] ? score.instrument : INSTRUMENTS[score.parts[0]?.instrument] ? score.parts[0].instrument : null;
   if (instDaMusica && instDaMusica !== st.instId) { st.instId = instDaMusica; $('#inst').value = st.instId; ajustarVista(); }
-  $('#speed').value = 100; $('#speed-v').textContent = '100%'; $('#transpose').value = 0;
+  $('#speed').value = 100; velTxt('100%'); $('#transpose').value = 0;
   renderPartSelect(); renderLoopSelects(); renderStudy(); updateLoopBadge();
   prepare();
   return errors;
 }
 // a track escolhida: uma pauta, ou as duas pautas do piano somadas numa parte só
+// andamento na barra e no botão do painel (celular)
+function velTxt(t) { $('#speed-v').textContent = t; const b = $('#vel-badge'); if (b) b.textContent = t; }
 function currentPart() {
   const tk = st.tracks?.[st.trk];
   if (!tk) return st.score.parts[st.partIdx] || st.score.parts[0];
@@ -498,7 +500,7 @@ function renderStudy() {
 }
 function applyTrack(trk, listen) {
   st.loopA = trk.a; st.loopB = trk.b; st.speed = trk.speed;
-  $('#speed').value = Math.round(trk.speed * 100); $('#speed-v').textContent = Math.round(trk.speed * 100) + '%';
+  $('#speed').value = Math.round(trk.speed * 100); velTxt(Math.round(trk.speed * 100) + '%');
   renderLoopSelects();
   prepare();
   if (listen) {
@@ -661,7 +663,7 @@ function bind() {
     if (INSTRUMENTS[pi] && pi !== st.instId) { st.instId = pi; $('#inst').value = pi; ajustarVista(); }
     renderPartSelect(); renderStudy(); prepare();
   });
-  $('#speed').addEventListener('input', e => { st.speed = +e.target.value / 100; $('#speed-v').textContent = e.target.value + '%'; });
+  $('#speed').addEventListener('input', e => { st.speed = +e.target.value / 100; velTxt(e.target.value + '%'); });
   $('#speed').addEventListener('change', () => { const was = st.mode === 'practice'; stopAll(true); prepare(); if (was) startPractice(false); });
   $('#loop-a').addEventListener('change', e => { st.loopA = +e.target.value; if (st.loopB < st.loopA) { st.loopB = st.loopA; $('#loop-b').value = st.loopB; } stopAll(true); prepare(); });
   $('#loop-b').addEventListener('change', e => { st.loopB = +e.target.value; if (st.loopA > st.loopB) { st.loopA = st.loopB; $('#loop-a').value = st.loopA; } stopAll(true); prepare(); });
@@ -713,7 +715,7 @@ function bind() {
   $('#rec-file').addEventListener('change', e => analyseRecording(e.target.files[0]));
   $('#btn-review').addEventListener('click', startReview);
   // relatório: compasso → loop
-  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; $('#speed-v').textContent = '75%'; renderLoopSelects(); updateLoopBadge(); prepare(); go('praticar'); });
+  $('#report').addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; const m = +c.dataset.m; st.loopA = m; st.loopB = m; st.speed = 0.75; st.repeat = true; $('#repeat').checked = true; $('#speed').value = 75; velTxt('75%'); renderLoopSelects(); updateLoopBadge(); prepare(); go('praticar'); });
 }
 function setView(v) {
   st.view = v;
@@ -750,7 +752,7 @@ const app = {
     if (!st.score) return;
     const full = st.loopA === 1 && st.loopB === st.score.measures && st.speed === 1;
     const resume = from === 'resume' && session?.pausedBeat != null && full ? session.pausedBeat : null;
-    if (!full) { st.loopA = 1; st.loopB = st.score.measures; st.speed = 1; $('#speed').value = 100; $('#speed-v').textContent = '100%'; renderLoopSelects(); prepare(); }
+    if (!full) { st.loopA = 1; st.loopB = st.score.measures; st.speed = 1; $('#speed').value = 100; velTxt('100%'); renderLoopSelects(); prepare(); }
     else if (!session) prepare();
     const f = typeof from === 'number' ? from : 0;
     startPractice(true, { from: resume ?? (session.sA + f * (session.sB - session.sA)), loop: false, player: true });
