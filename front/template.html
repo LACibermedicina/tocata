@@ -363,6 +363,17 @@ body.ready .loading{display:none}
   .m-pop>.m-pop-c{display:flex!important;position:static;transform:none;min-width:0;max-width:none;padding:0;border:0;background:none;box-shadow:none;gap:8px;align-items:center;flex-wrap:nowrap}
   .m-pop>.m-pop-c::after{display:none}
 }
+.pr-tabs{display:none}
+@media(max-width:720px){
+  .pr-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:8px 8px 0;padding:4px;border-radius:14px;background:#1b1534;border:1px solid #30284f}
+  .pr-tabs button{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:48px;border:0;border-radius:10px;background:none;color:var(--sink-muted);font-size:12px;font-weight:600;padding:4px 2px}
+  .pr-tabs button[aria-selected=true]{background:#f6b21b;color:#17122b}
+  .pr-tabs .pt-dot{position:absolute;top:6px;right:calc(50% - 18px);width:8px;height:8px;border-radius:50%;background:var(--accent);display:none}.pr-tabs button.novo .pt-dot{display:block}
+  #sec-praticar:not([data-pt=maos]) [data-painel=maos],#sec-praticar:not([data-pt=prof]) [data-painel=prof],#sec-praticar:not([data-pt=estudo]) [data-painel=estudo],#sec-praticar:not([data-pt=palco]) [data-painel=palco]{display:none}
+  .desk{margin-top:8px}.desk,.prac-extra{padding-left:8px;padding-right:8px}
+  #sec-praticar .stage-wrap{height:max(300px,calc(100dvh - 380px - env(safe-area-inset-bottom)))}
+  #sec-praticar .three-wrap{height:max(300px,calc(100dvh - 380px - env(safe-area-inset-bottom)))}
+}
 /* ---------- celular: navegação em abas embaixo, player acima delas, cabeçalho enxuto ---------- */
 @media(max-width:720px){
   .top{padding:6px 10px;padding-top:calc(6px + env(safe-area-inset-top));gap:6px}
@@ -483,7 +494,7 @@ body.ready .loading{display:none}
 </section>
 
 <!-- PRATICAR: estação com jogo, dedilhado 3D, professor e controles agrupados -->
-<section id="sec-praticar" class="sec sink" tabindex="-1" aria-labelledby="piece-title" hidden>
+<section id="sec-praticar" class="sec sink" tabindex="-1" aria-labelledby="piece-title" data-pt="palco" hidden>
   <div class="prac-head">
     <div class="ph-song"><span id="ph-cover"></span><div><small data-i18n="nowPracticing">Praticando</small><h1 id="piece-title">–</h1><p id="piece-sub"></p></div></div>
     <div class="ph-sel">
@@ -492,8 +503,15 @@ body.ready .loading{display:none}
       <label class="sel"><span data-i18n="instrument">Instrumento</span><select id="inst"></select></label>
     </div>
   </div>
+  <!-- celular: um painel por vez, escolhido nestas abas (no computador ficam todos à vista) -->
+  <div class="pr-tabs" role="tablist" aria-label="Painéis da prática">
+    <button role="tab" id="pt-palco" data-pt="palco" aria-selected="true" aria-controls="pn-palco"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 6h20v1H2zm0 4h20v1H2zm0 4h20v1H2zm0 4h20v1H2zM14 3v10.3A2.5 2.5 0 1 0 15.5 16V6H19V3z" fill="currentColor"/></svg><span data-i18n="tabStage">Prática</span></button>
+    <button role="tab" id="pt-maos" data-pt="maos" aria-selected="false" aria-controls="pn-maos" tabindex="-1"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M13 2a1.5 1.5 0 0 0-1.5 1.5V11h-1V4.5a1.5 1.5 0 0 0-3 0V13l-1.8-2.2a1.6 1.6 0 0 0-2.5 2L7.5 19A5 5 0 0 0 11.6 22H14a6 6 0 0 0 6-6V7.5a1.5 1.5 0 0 0-3 0V11h-1V3.5A1.5 1.5 0 0 0 14.5 2z" fill="currentColor"/></svg><span data-i18n="tabHands">Dedilhado</span></button>
+    <button role="tab" id="pt-prof" data-pt="prof" aria-selected="false" aria-controls="coach" tabindex="-1"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3 1 9l11 6 9-4.9V17h2V9zM5 13.2V17l7 4 7-4v-3.8l-7 3.8z" fill="currentColor"/></svg><span data-i18n="coach">Professor</span><i class="pt-dot" aria-hidden="true"></i></button>
+    <button role="tab" id="pt-estudo" data-pt="estudo" aria-selected="false" aria-controls="pn-estudo" tabindex="-1"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h12v2H4zm0 4h12v2H4zm0 4h8v2H4zm14-1v-3h-2v3h-3v2h3v3h2v-3h3v-2z" fill="currentColor"/></svg><span data-i18n="tabStudy">Estudo</span></button>
+  </div>
   <div class="desk">
-    <section class="win" aria-label="Jogo">
+    <section class="win" aria-label="Jogo" id="pn-palco" data-painel="palco" role="tabpanel" aria-labelledby="pt-palco">
       <div class="wt"><b data-i18n="practice">Estação de prática</b><span class="r" id="view-name"></span></div>
       <div class="stage-wrap">
         <canvas id="stage" aria-label="Notas caindo em direção à linha de ataque"></canvas>
@@ -508,12 +526,12 @@ body.ready .loading{display:none}
       </div>
     </section>
     <div class="side">
-      <section class="win" aria-label="Dedilhado 3D">
+      <section class="win" aria-label="Dedilhado 3D" id="pn-maos" data-painel="maos">
         <div class="wt"><b data-i18n="fingering3d">Dedilhado 3D</b><span>·</span><span id="inst-title"></span><span class="r" data-i18n="dragRotate">arraste para girar</span></div>
         <div class="three-wrap"><div id="three"></div></div>
         <div class="now"><div id="now-note">–</div><div id="now-fing"></div><div class="next"><span data-i18n="next">Próxima</span><b id="next-note">–</b></div></div>
       </section>
-      <section id="coach" data-tone="info" aria-live="polite">
+      <section id="coach" data-tone="info" aria-live="polite" data-painel="prof">
         <h2 data-i18n="coach">Professor</h2>
         <p id="coach-text"></p>
         <div class="meters">
@@ -574,7 +592,7 @@ body.ready .loading{display:none}
         </div></div>
     </div>
   </div>
-  <div class="prac-extra">
+  <div class="prac-extra" id="pn-estudo" data-painel="estudo">
     <section class="card" aria-labelledby="h-study">
       <h2 id="h-study" data-i18n="studyTracks">Faixas de estudo</h2>
       <p class="muted" data-i18n="studyHelp">Peça inteira em três andamentos, melodia sozinha, play-along e frases curtas para repetir.</p>
@@ -619,7 +637,7 @@ body.ready .loading{display:none}
 </section>
 </div>
 
-<footer><span data-i18n="sample"></span> Tocata v0.14.2-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
+<footer><span data-i18n="sample"></span> Tocata v0.15.0-alpha · M3D.pro. O áudio do microfone é analisado só neste aparelho e não é enviado.</footer>
 
 <div id="player" class="player" role="region" aria-label="Player">
   <div class="pb-seek"><input type="range" id="pb-pos" min="0" max="1000" value="0" step="1" aria-label="Posição na música"></div>

@@ -30,6 +30,7 @@ const mockSrv = http.createServer((rq, rs) => {
     if (doc.includes('COTA') && !cotaUsada) { cotaUsada = true; rs.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' }); return rs.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'Number of requests has exceeded your rate limit' } })); }
     if (doc.includes('FALHA1') && !falhaUmaVez) { falhaUmaVez = true; rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada uma vez' } })); }
     if (doc.includes('FALHA') && !doc.includes('FALHA1')) { rs.writeHead(500, { 'content-type': 'application/json' }); return rs.end(JSON.stringify({ error: { message: 'falha simulada do provedor anthropic' } })); }
+    if (doc.includes('SEPARADOS')) text = '@title 001\n@time 4/4\n@part Canto\nC4:q_Gló D4 E4 F4 | G4:w\n@title 001 (2)\n@time 4/4\n@part Mão direita\nC4+E4:w | G4:w\n@part Mão esquerda\n@clef F\nC3:w | C3:w\n@title 002\n@part Canto\nE4 E4 E4 E4';
     if (doc.includes('MELODIA')) text = '@title Ave Maria\n@tempo 80\n@time 4/4\n@key 0\n@part Melodia\nC4 D4 E4 F4 | G4:w';
     if (doc.includes('HARMONIA')) text = '@title Ave Maria (harmonia)\n@time 4/4\n@part Piano\n@clef F\nC3:w | G2:w';
     if (doc.includes('LONGO')) {
@@ -367,6 +368,14 @@ async function esperarImportacao(j, id) {
     assert.equal((await req(prof, 'POST', `/api/importacoes/${imp.b.id}/continuar`)).s, 409); // já terminou
     const ev = (await req(prof, 'GET', `/api/importacoes/${imp.b.id}/eventos`)).b.eventos;
     assert.ok(ev.some(x => /^Continuar/.test(x.texto)));
+  });
+  await t('canto e piano do mesmo número lidos como músicas separadas entram como uma música com as duas tracks', async () => {
+    if (!comIA) return;
+    const imp = await req(prof, 'POST', '/api/importacoes', Buffer.from('%PDF-1.4 SEPARADOS'), { 'content-type': 'application/pdf', 'x-arquivo': 'separados.pdf' });
+    const fim = await esperarImportacao(prof, imp.b.id);
+    assert.equal(fim.status, 'concluida', fim.erro); assert.deepEqual(fim.partituras.map(p => p.titulo), ['001', '002']);
+    const pt = (await req(prof, 'GET', `/api/partituras/${fim.partituras[0].id}`)).b;
+    assert.match(pt.texto, /@part Canto[\s\S]*@part Mão direita[\s\S]*@part Mão esquerda/); assert.equal(pt.resumo.measures, 2);
   });
   await t('lote: pastas (etiquetas) e exclusão de várias músicas, só das próprias', async () => {
     const cria = async (titulo, j = prof) => (await req(j, 'POST', '/api/partituras', { titulo, texto: '@part M\nC4 D4 E4 F4' })).b.id;

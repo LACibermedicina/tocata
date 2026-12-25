@@ -1,4 +1,4 @@
-# Tocata — documentação técnica (v0.14.2-alpha)
+# Tocata — documentação técnica (v0.15.0-alpha)
 
 ## 1. Estrutura
 ```
@@ -207,3 +207,10 @@ Tabela `importacao_eventos(importacao_id, quando, nivel: info|ok|aviso|erro, eta
 **Continuar.** `POST /api/importacoes/:id/continuar` (dono ou administrador; só `erro` ou `pausada`): volta para a fila com o checkpoint; a leitura pula o que já foi lido. "Ler de novo" (`reler`) apaga o checkpoint e recomeça.
 
 **Envio em pedaços.** `POST /api/envios { nome, tipo, tamanho }` → `{ token, pedaco }` (8 MB); `PUT /api/envios/:token/:n` (pedaços em ordem; um pedaço já recebido responde 200 sem gravar de novo; fora de ordem, 409); `POST /api/envios/:token/fim` (com os mesmos cabeçalhos de projeto) cria a importação a partir do arquivo montado. Total até `UPLOAD_MAX_MB` (300). Os pedaços ficam em `uploads/envio-<token>/`; envios abandonados há mais de um dia são apagados. O nginx continua com 25 MB por pedido (cada pedaço tem até 8 MB). No navegador, `ServerLibrary.startImport` usa pedaços acima de 8 MB e reenvia um pedaço até 6 vezes.
+
+
+## v0.15 — mesmo número, uma música; abas da prática no celular
+
+`juntarMesmoNumero(pecas)` (lib/music.mjs): agrupa peças pelo número do título e o resto sem palavras de papel (canto, voz, melodia, letra, piano, acompanhamento…) e sem "(n)"; peça só com o número entra na do mesmo número com nome. Cada grupo vira uma peça via `juntarPartes` (partes paralelas), com o título mais completo e `membros` (os títulos originais). `assemble` não troca mais o título por um que, sem o número, só diz a parte (`soPapel`). `gravarMusicas` aplica `juntarMesmoNumero` e, na gravação aos poucos, guarda um resumo (`h`) do texto de cada música: se a mesma música (pelo título ou pelo de uma das partes) volta com outro texto, a linha é atualizada — só se `verificada` não for 1 e `atualizado_em` for igual a `criado_em`.
+
+Celular: `.pr-tabs` (role=tablist; setas trocam de aba) define `#sec-praticar[data-pt]` = palco | maos | prof | estudo; os painéis têm `data-painel` e só o da aba aparece (abaixo de 720 px). O palco e o 3D ocupam `100dvh − 380px` (mínimo 300 px).

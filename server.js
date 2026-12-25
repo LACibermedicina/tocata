@@ -687,6 +687,9 @@ function pausar(imp, e, cobrar) {
 const normTit = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 function gravarMusicas(imp, ids, pecas, r, { final = true, silencioso = false } = {}) {
   if (final && !pecas.length) throw new Error('nenhuma nota encontrada no arquivo');
+  // canto e piano do mesmo número lidos como músicas separadas ("001" e "001 (2)"): uma música, com as duas tracks
+  pecas = M.juntarMesmoNumero(pecas);
+  const resumoTxt = t => crypto.createHash('sha1').update(t).digest('base64').slice(0, 12);
   const ins = db.prepare('INSERT INTO partituras(dono_id,titulo,compositor,texto,origem,criado_em,atualizado_em,importacao_id,paginas,resumo,revisar,verificada) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)');
   const base = imp.arquivo.replace(/\.[a-z0-9]+$/i, '') || 'Partitura';
   let gravadas = []; try { gravadas = JSON.parse(db.prepare('SELECT gravadas FROM importacoes WHERE id=?').get(ids[0])?.gravadas || '[]'); } catch (e) { gravadas = []; }
@@ -701,7 +704,22 @@ function gravarMusicas(imp, ids, pecas, r, { final = true, silencioso = false } 
     cabe = Math.max(0, MAX_MUSICAS - db.prepare('SELECT COUNT(*) n FROM partituras WHERE dono_id=?').get(imp.dono_id).n);
     pecas.forEach((pc, i) => {
       const t = normTit(pc.title); const k = `${t}#${vezes.get(t) || 0}`; vezes.set(t, (vezes.get(t) || 0) + 1);
-      if (feitas.has(k)) return;
+      const h = resumoTxt(pc.text);
+      // já gravada nesta leitura (com este título ou com o de uma das partes juntadas agora): atualiza se ganhou partes
+      // novas (o piano que veio no lote seguinte), a não ser que a pessoa já tenha mexido nela
+      const ja = gravadas.find(g => g.k === k) || gravadas.find(g => (pc.membros || []).some(m => g.k === `${normTit(m)}#0`));
+      if (ja) {
+        if (ja.h !== h) {
+          const pt = db.prepare('SELECT verificada, criado_em, atualizado_em FROM partituras WHERE id=?').get(ja.id);
+          const a = analisar(pc.text);
+          if (pt && pt.verificada !== 1 && pt.atualizado_em === pt.criado_em && a.temNotas) {
+            db.prepare('UPDATE partituras SET titulo=?, texto=?, paginas=?, resumo=?, revisar=? WHERE id=?').run(limpa(pc.title, 160) || base, pc.text.slice(0, 500e3), limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, a.revisar, ja.id);
+            ja.h = h; ja.k = k;
+          }
+        }
+        feitas.add(k);
+        return;
+      }
       const a = analisar(pc.text);
       if (!a.temNotas) return;
       const velha = antigas().find(pt => normTit(pt.titulo) === t);
@@ -709,7 +727,7 @@ function gravarMusicas(imp, ids, pecas, r, { final = true, silencioso = false } 
       const revisar = a.revisar + (r.truncado && i === pecas.length - 1 ? 1 : 0);
       const res = ins.run(imp.dono_id, limpa(pc.title, 160) || base, limpa(a.compositor, 160), pc.text.slice(0, 500e3), limpa(imp.origem || imp.arquivo, 120), agora(), agora(), ids[0], limpa(pc.pages || a.paginas, 40) || null, a.resumo ? JSON.stringify(a.resumo) : null, revisar);
       const novo = Number(res.lastInsertRowid);
-      gravadas.push({ id: novo, k }); feitas.add(k); nossas.add(novo);
+      gravadas.push({ id: novo, k, h }); feitas.add(k); nossas.add(novo);
     });
     if (final) for (const pt of antigas()) apagar(pt.id);
     db.prepare('UPDATE importacoes SET gravadas=?, musicas=? WHERE id=?').run(final ? null : JSON.stringify(gravadas), gravadas.length, ids[0]);

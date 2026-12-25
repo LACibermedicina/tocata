@@ -1,6 +1,6 @@
 // Tocata — testes do núcleo musical (sem navegador): notação, ligaduras, importação MIDI, extensões, dedilhados e juiz
 import assert from 'node:assert/strict';
-import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto, tracksDe, parteDaTrack } from '../front/src/music.js';
+import { parseTocata, toTocata, melodyLine, octaveFit, partRange, splitPieces, mergePageChunks, summarize, pageRanges, detectarFormacao, adaptar, transposeKey, bassLine, fundir, diagnosticar, aplicarEdicoes, tokensDoTexto, tracksDe, parteDaTrack, juntarMesmoNumero } from '../front/src/music.js';
 import { parseMIDI } from '../front/src/importers.js';
 import { DEMOS } from '../front/src/demos.js';
 import { INSTRUMENTS, fingeringFor, RECORDER, FLUTE, SAX, CLARINET } from '../front/src/instruments.js';
@@ -266,5 +266,14 @@ ok('tracks: o piano une as duas pautas numa track; @track explícito; letra pres
   const txt = toTocata(score);
   assert.match(txt, /@part Pedal\n@clef F\n@track Órgão/); assert.match(txt, /C4_Gló D4_ria/);
   assert.deepEqual(tracksDe(parseTocata('@part Piano MD\nC4:w\n@part Piano ME\nC3:w').score).map(t => t.nome), ['Piano']);
+});
+ok('canto e piano do mesmo número lidos separados viram uma música com as duas tracks', () => {
+  const P = (t, b) => ({ title: t, pages: '', text: `@title ${t}\n@time 4/4\n${b}` });
+  const canto = '@part Canto\nC4:q_Gló D4:q_ria E4 F4 | G4:w', piano = '@part Mão direita\nC4+E4:w | G4:w\n@part Mão esquerda\n@clef F\nC3:w | C3:w';
+  const r = juntarMesmoNumero([P('001', canto), P('001 (2)', piano), P('002 – Castelo Forte', canto), P('002 – Piano', piano), P('003', canto), P('004 Canto', canto), P('004 Piano', piano), P('Ave Maria', canto), P('Ave Maria (2)', piano), P('Ave Verum', canto)]);
+  assert.deepEqual(r.map(x => x.title), ['001', '002 – Castelo Forte', '003', '004', 'Ave Maria', 'Ave Verum']);
+  for (const k of [0, 1, 3, 4]) { const sc = parseTocata(r[k].text).score; assert.deepEqual(tracksDe(sc).map(t => t.nome), ['Canto', 'Piano']); assert.equal(sc.measures, 2); }
+  assert.deepEqual(r[0].membros, ['001', '001 (2)']);
+  assert.deepEqual(splitPieces('@title 001\n@part Canto\nC4:w\n@title 001 – Piano\n@part P\nC3:w').map(p => p.title), ['001']);
 });
 console.log(`\n${n} testes de música ok`);

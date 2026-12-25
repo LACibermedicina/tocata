@@ -669,6 +669,20 @@ function bind() {
   $('#loop-b').addEventListener('change', e => { st.loopB = +e.target.value; if (st.loopA > st.loopB) { st.loopA = st.loopB; $('#loop-a').value = st.loopA; } stopAll(true); prepare(); });
   $('#repeat').addEventListener('change', e => { st.repeat = e.target.checked; updateLoopBadge(); });
   ['#loop-a', '#loop-b'].forEach(s => $(s).addEventListener('change', updateLoopBadge));
+  // celular: abas dos painéis da prática (palco, dedilhado 3D, professor, estudo); setas trocam de aba
+  const abas = $$('.pr-tabs [role=tab]');
+  const abrirAba = (b, foco) => {
+    abas.forEach(x => { const on = x === b; x.setAttribute('aria-selected', String(on)); x.tabIndex = on ? 0 : -1; });
+    $('#sec-praticar').dataset.pt = b.dataset.pt; b.classList.remove('novo');
+    if (foco) b.focus();
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize'))); // o 3D e o palco medem de novo ao aparecer
+  };
+  abas.forEach((b, i) => {
+    b.addEventListener('click', () => abrirAba(b));
+    b.addEventListener('keydown', e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); abrirAba(abas[(i + d + abas.length) % abas.length], true); } });
+  });
+  // o professor falou algo enquanto outra aba está aberta: um ponto na aba dele
+  new MutationObserver(() => { if ($('#sec-praticar').dataset.pt !== 'prof') $('#pt-prof')?.classList.add('novo'); }).observe($('#coach'), { childList: true, subtree: true, characterData: true });
   $('#trk-bar').addEventListener('click', e => {
     const sel = e.target.closest('[data-tk]'), mu = e.target.closest('[data-mute]');
     if (sel && +sel.dataset.tk !== st.trk) { const s = $('#part'); s.value = sel.dataset.tk; s.dispatchEvent(new Event('change')); return; }

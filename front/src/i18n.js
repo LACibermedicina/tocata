@@ -4,6 +4,9 @@ export const LANGS = [
   { id: 'it', flag: 'it', label: 'Italiano' }, { id: 'fr', flag: 'fr', label: 'Français' }
 ];
 const S = {
+  tabStage: ['Prática', 'Practice', 'Práctica', 'Pratica', 'Pratique'],
+  tabHands: ['Dedilhado', 'Fingering', 'Digitación', 'Diteggiatura', 'Doigté'],
+  tabStudy: ['Estudo', 'Study', 'Estudio', 'Studio', 'Étude'],
   mode: ['Modo', 'Mode', 'Modo', 'Modalità', 'Mode'],
   view: ['Visual', 'View', 'Vista', 'Vista', 'Vue'],
   sound: ['Som', 'Sound', 'Sonido', 'Suono', 'Son'],

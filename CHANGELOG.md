@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.15.0-alpha — 2026-12-25
+- **Canto e piano do mesmo número numa música só, também quando a leitura os separa:** se a leitura devolve o canto e o acompanhamento como músicas diferentes ("001" e "001 (2)", "001 – Canto" e "001 – Piano", "004 – Nome" e "004"), eles entram como uma música, com as tracks Canto e Piano tocando juntas desde o compasso 1; o título fica o do hino, sem "(2)" nem "Piano". Vale para a leitura por lotes (PDF digitalizado ou sem títulos no texto) e para o canto e o piano que caem em lotes diferentes: a música já gravada só com o canto recebe o piano quando ele chega (se a pessoa ainda não a editou ou aprovou).
+- **Painel de prática para celular:** abaixo das tracks, abas Prática · Dedilhado · Professor · Estudo mostram um painel por vez, e o palco ocupa a altura que sobra da tela. A barra de controles continua embaixo em todas as abas. Quando o professor comenta algo com outra aba aberta, aparece um ponto na aba dele. No computador, tudo continua à vista.
+- Testes: 22 de música, 56 de API.
+
 ## v0.14.2-alpha — 2026-12-25
 - **Prática no celular com todas as funções numa linha, sem rolar:** tocar, recomeçar, andamento (com o valor no botão), visual, som, trecho, entrada e ajustes cabem na barra presa embaixo, também no iPhone SE. Andamento + modo (tempo real/espera), visual (notas caindo, pista, partitura) e som (ouvir a melodia, acompanhamento, metrônomo) abrem em painéis na largura da tela, com nomes por extenso. No computador, a barra continua igual.
 - **Placar fora da partitura:** no celular, pontos, combo, precisão, compasso e estrelas ficam numa faixa acima do palco, sem cobrir as pautas e a letra; o aviso "Toque ▶ para começar" fica no alto, sem ser coberto pela barra.
